@@ -1,47 +1,65 @@
 import { useEffect, useState, useRef } from "react";
+import { Container, Plus, Search, Pencil, Trash2, Save, Layers } from "lucide-react";
 import { getPranchas, savePrancha, updatePrancha, deletePrancha } from "../services/storageService.js";
 import { supabase } from "../services/supabaseClient.js";
 import { useToast } from "../components/ToastProvider.jsx";
+import PageHeader from "../components/ui/PageHeader.jsx";
+import Modal from "../components/ui/Modal.jsx";
+import FormField from "../components/ui/FormField.jsx";
+import StatusBadge from "../components/ui/StatusBadge.jsx";
+import Pagination from "../components/ui/Pagination.jsx";
+import EmptyState from "../components/ui/EmptyState.jsx";
+import ConfirmDialog from "../components/ui/ConfirmDialog.jsx";
+import { PRANCHA_TYPES, PRANCHA_CAPACITY_MAP, TRUCK_STATUSES } from "../utils/constants.js";
+import { maskPlate, maskChassis, formatNumber, handleEnterNavigation } from "../utils/formatters.js";
+
+const INITIAL_PRANCHA_FORM = {
+  asset_number: "",
+  type: "",
+  capacity: "",
+  year: "",
+  plate: "",
+  chassis: "",
+  status: "Ativo",
+  fleet: "",
+  conjunto: "",
+  is_set: false,
+  asset_number2: "",
+  plate2: "",
+  chassis2: "",
+};
 
 export default function FleetPranchas() {
   const toast = useToast();
   const [items, setItems] = useState([]);
+  const [searchTerm, setSearchTerm] = useState("");
   const [form, setForm] = useState(() => {
-    const saved = localStorage.getItem("pranchas_form_draft");
-    return saved ? JSON.parse(saved) : { asset_number: "", type: "", capacity: "", year: "", plate: "", chassis: "", status: "Ativo", fleet: "", conjunto: "", is_set: false, asset_number2: "", plate2: "", chassis2: "" };
+    try {
+      const saved = localStorage.getItem("pranchas_form_draft");
+      if (saved) return { ...INITIAL_PRANCHA_FORM, ...JSON.parse(saved) };
+    } catch {}
+    return INITIAL_PRANCHA_FORM;
   });
 
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
-  const formRef = useRef(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [totalPages, setTotalPages] = useState(0);
+  const [totalItems, setTotalItems] = useState(0);
 
-  useEffect(() => {
-    if (!editing) {
-      localStorage.setItem("pranchas_form_draft", JSON.stringify(form));
-    }
-  }, [form, editing]);
-  const typeCap = { "Prancha 2 eixos": 20000, "Prancha 3 eixos": 30000, "Prancha 4 eixos": 45000, "Reboque 30 metros": 37000, "Reboque 26 metros": 37000 };
-  
   const load = () => {
-    getPranchas({ page, pageSize }).then((r) => {
-      if (r.data) {
+    getPranchas({ page, pageSize, search: searchTerm }).then((r) => {
+      if (r?.data) {
         setItems(r.data);
-        setTotalPages(Math.ceil(r.total / pageSize));
+        setTotalItems(r.total);
       } else {
-        setItems(r);
-        setTotalPages(1);
+        setItems(Array.isArray(r) ? r : []);
+        setTotalItems(Array.isArray(r) ? r.length : 0);
       }
     });
-  };
-  
-  const handlePageChange = (newPage) => {
-    if (newPage >= 1 && newPage <= totalPages) {
-      setPage(newPage);
-    }
   };
 
   const loadRef = useRef(load);
@@ -49,33 +67,66 @@ export default function FleetPranchas() {
 
   useEffect(() => {
     load();
-  }, [page, pageSize]);
+  }, [page, pageSize, searchTerm]);
 
   useEffect(() => {
-    const interval = setInterval(() => { loadRef.current(); }, 10000);
-    
     let channel = null;
-    const initRealtime = async () => {
-      if (supabase) {
-        channel = supabase
-          .channel("public:pranchas")
-          .on("postgres_changes", { event: "*", schema: "public", table: "pranchas" }, () => { loadRef.current(); })
-          .subscribe();
-      }
-    };
-    initRealtime();
-
-    return () => { 
-      if (channel) {
-         if(supabase) supabase.removeChannel(channel);
-      }
-      clearInterval(interval); 
+    if (supabase) {
+      channel = supabase
+        .channel("pranchas:pranchas")
+        .on("postgres_changes", { event: "*", schema: "public", table: "pranchas" }, () => loadRef.current())
+        .subscribe();
+    }
+    const interval = setInterval(() => loadRef.current(), 15000);
+    return () => {
+      if (channel && supabase) supabase.removeChannel(channel);
+      clearInterval(interval);
     };
   }, []);
-  const maskPlate = (v) => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0,7);
-  const maskChassis = (v) => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0,17);
+
+  useEffect(() => {
+    if (!editing) {
+      localStorage.setItem("pranchas_form_draft", JSON.stringify(form));
+    }
+  }, [form, editing]);
+
+  const supportsSet = form.type === "Reboque 30 metros" || form.type === "Reboque 26 metros";
+
+  const openNew = () => {
+    setEditing(null);
+    setForm(INITIAL_PRANCHA_FORM);
+    setShowForm(true);
+  };
+
+  const openEdit = (it) => {
+    setEditing(it);
+    setForm({
+      ...INITIAL_PRANCHA_FORM,
+      asset_number: it.asset_number || "",
+      type: it.type || "",
+      capacity: it.capacity?.toString() || "",
+      year: it.year?.toString() || "",
+      plate: it.plate || "",
+      chassis: it.chassis || "",
+      status: it.status || "Ativo",
+      fleet: it.fleet || "",
+      conjunto: it.conjunto || "",
+      is_set: Boolean(it.is_set),
+      asset_number2: it.asset_number2 || "",
+      plate2: it.plate2 || "",
+      chassis2: it.chassis2 || "",
+    });
+    setShowForm(true);
+  };
+
   const submit = async (e) => {
     e.preventDefault();
+    if (!form.asset_number || !form.type || !form.year) {
+      const field = !form.asset_number ? "Frota / Nº Ativo" : !form.type ? "Tipo" : "Ano";
+      toast?.show(`Campo obrigatório: ${field}.`, "error");
+      return;
+    }
+
     const payload = {
       asset_number: form.asset_number || null,
       type: form.type || null,
@@ -85,264 +136,417 @@ export default function FleetPranchas() {
       chassis: form.chassis || null,
       status: form.status || "Ativo",
       fleet: form.fleet || null,
-      conjunto: form.conjunto || null,
-      is_set: form.is_set || false,
-      asset_number2: form.is_set ? (form.asset_number2 || null) : null,
-      plate2: form.is_set ? (form.plate2 || null) : null,
-      chassis2: form.is_set ? (form.chassis2 || null) : null
+      conjunto: supportsSet ? form.conjunto || null : null,
+      is_set: supportsSet ? Boolean(form.is_set) : false,
+      asset_number2: supportsSet && form.is_set ? form.asset_number2 || null : null,
+      plate2: supportsSet && form.is_set ? form.plate2 || null : null,
+      chassis2: supportsSet && form.is_set ? form.chassis2 || null : null,
     };
-    if (!payload.asset_number || !payload.type || !payload.year) { const field = !payload.asset_number ? "Nº Ativo" : (!payload.type ? "Tipo" : "Ano"); toast?.show(`Erro → Aba Reboques → Campo ${field} obrigatório`, "error"); return; }
-    if (editing) await updatePrancha(editing.id, payload);
-    else await savePrancha(payload);
-    localStorage.removeItem("pranchas_form_draft");
-    setForm({ asset_number: "", type: "", capacity: "", year: "", plate: "", chassis: "", status: "Ativo", fleet: "", conjunto: "", is_set: false, asset_number2: "", plate2: "", chassis2: "" });
-    toast?.show(editing ? "Reboque atualizado" : "Reboque cadastrado", "success");
-    setEditing(null);
-    setShowForm(false);
-    load();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-  const edit = (it) => {
-    setEditing(it);
-    setForm({
-      asset_number: it.asset_number || "",
-      type: it.type || "",
-      capacity: it.capacity?.toString() || "",
-      year: it.year?.toString() || "",
-      plate: it.plate || "",
-      chassis: it.chassis || "",
-      status: it.status,
-      fleet: it.fleet || "",
-      conjunto: it.conjunto || "",
-      is_set: it.is_set || false,
-      asset_number2: it.asset_number2 || "",
-      plate2: it.plate2 || "",
-      chassis2: it.chassis2 || ""
-    });
-    setShowForm(true);
-    toast?.show("Edição carregada", "info");
-    setTimeout(() => {
-      if (formRef.current) formRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-      else window.scrollTo({ top: 0, behavior: "smooth" });
-    }, 100);
-  };
-  const del = async (id) => { await deletePrancha(id); toast?.show("Reboque excluído", "success"); load(); };
-  const delConfirm = async (id) => { if (!window.confirm("Confirma excluir este reboque?")) return; await del(id); };
 
-  useEffect(() => {
-    if (!editing) {
-      localStorage.setItem("pranchas_form_draft", JSON.stringify(form));
+    setSaving(true);
+    try {
+      if (editing) await updatePrancha(editing.id, payload);
+      else await savePrancha(payload);
+      localStorage.removeItem("pranchas_form_draft");
+      setForm(INITIAL_PRANCHA_FORM);
+      setEditing(null);
+      setShowForm(false);
+      toast?.show(editing ? "Reboque atualizado." : "Reboque cadastrado.", "success");
+      load();
+    } catch (error) {
+      toast?.show("Erro ao salvar reboque: " + (error?.message || "Erro desconhecido"), "error");
+    } finally {
+      setSaving(false);
     }
-  }, [form, editing]);
+  };
+
+  const confirmDelete = async () => {
+    if (!confirmDeleteId) return;
+    await deletePrancha(confirmDeleteId);
+    setConfirmDeleteId(null);
+    toast?.show("Reboque excluído.", "success");
+    load();
+  };
+
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
 
   return (
-    <div className="p-4 max-w-6xl mx-auto pb-24">
-      {!showForm && !editing && (
-        <div className="flex justify-end mb-4">
-          <button className="btn btn-primary w-full md:w-auto" onClick={() => setShowForm(true)}>Novo</button>
-        </div>
-      )}
-      {(showForm || editing) && (
-        <div ref={formRef} className="card p-6 animate-fade">
-          <div className="font-semibold mb-4 text-secondary text-xl">Cadastro de Reboque</div>
-          <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-6 gap-4">
-            <select className="select md:col-span-2" value={form.type} onChange={(e) => { const tp = e.target.value; setForm({ ...form, type: tp, capacity: typeCap[tp] || "" }); }}>
-              <option value="">Tipo de Reboque</option>
-              <option>Prancha 2 eixos</option>
-              <option>Prancha 3 eixos</option>
-              <option>Prancha 4 eixos</option>
-              <option>Reboque 30 metros</option>
-              <option>Reboque 26 metros</option>
-            </select>
-            {(form.type === "Reboque 30 metros" || form.type === "Reboque 26 metros") && (
-              <div className="md:col-span-2 flex items-center gap-2">
-                <input 
-                  className={`input w-full ${form.conjunto === "N/A" ? "bg-slate-200 dark:bg-slate-700 text-slate-500" : ""}`} 
-                  placeholder="Conjunto" 
-                  value={form.conjunto} 
-                  onChange={(e) => setForm({ ...form, conjunto: e.target.value })} 
-                  disabled={form.conjunto === "N/A"} 
-                />
-                <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 p-2 rounded whitespace-nowrap">
-                  <input 
-                    type="checkbox" 
-                    id="conjunto_na" 
-                    className="w-5 h-5" 
-                    checked={form.conjunto === "N/A"} 
-                    onChange={(e) => setForm({ ...form, conjunto: e.target.checked ? "N/A" : "" })} 
-                  />
-                  <label htmlFor="conjunto_na" className="cursor-pointer text-sm font-semibold">Não se aplica</label>
-                </div>
-              </div>
-            )}
-            <input className="input" placeholder="Capacidade" value={form.capacity} readOnly />
-            <input className="input" placeholder="Ano" value={form.year} onChange={(e) => setForm({ ...form, year: e.target.value })} />
-            <select className="select" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-              <option>Ativo</option>
-              <option>Manutenção</option>
-            </select>
-
-            {(form.type === "Reboque 30 metros" || form.type === "Reboque 26 metros") && (
-              <div className="md:col-span-6 flex items-center gap-2 mt-2 p-2 bg-slate-100 dark:bg-slate-700 rounded">
-                <input type="checkbox" id="is_set" className="w-5 h-5" checked={form.is_set} onChange={(e) => setForm({ ...form, is_set: e.target.checked })} />
-                <label htmlFor="is_set" className="font-semibold cursor-pointer">Faz parte de um conjunto?</label>
-              </div>
-            )}
-
-            <div className="md:col-span-6 grid grid-cols-1 md:grid-cols-3 gap-4 border p-4 rounded bg-slate-50 dark:bg-slate-800">
-              <div className="font-semibold md:col-span-3 mb-2">{form.is_set ? "Reboque 1" : "Dados do Reboque"}</div>
-              <input className="input" placeholder="Frota" value={form.asset_number} onChange={(e) => setForm({ ...form, asset_number: e.target.value })} />
-              <input className="input" placeholder="Placa" value={form.plate} onChange={(e) => setForm({ ...form, plate: maskPlate(e.target.value) })} />
-              <input className="input" placeholder="Chassi" value={form.chassis} onChange={(e) => setForm({ ...form, chassis: maskChassis(e.target.value) })} />
-            </div>
-
-            {form.is_set && (
-              <div className="md:col-span-6 grid grid-cols-1 md:grid-cols-3 gap-4 border p-4 rounded bg-slate-50 dark:bg-slate-800 mt-2">
-                <div className="font-semibold md:col-span-3 mb-2">Reboque 2</div>
-                <input className="input" placeholder="Frota 2" value={form.asset_number2} onChange={(e) => setForm({ ...form, asset_number2: e.target.value })} />
-                <input className="input" placeholder="Placa 2" value={form.plate2} onChange={(e) => setForm({ ...form, plate2: maskPlate(e.target.value) })} />
-                <input className="input" placeholder="Chassi 2" value={form.chassis2} onChange={(e) => setForm({ ...form, chassis2: maskChassis(e.target.value) })} />
-              </div>
-            )}
-
-            <div className="flex gap-2 md:col-span-6 mt-4">
-              <button className="btn btn-primary flex-1">{editing ? "Salvar" : "Adicionar"}</button>
-              <button type="button" className="btn bg-gray-500 hover:bg-gray-600 text-white" onClick={() => { setShowForm(false); setEditing(null); localStorage.removeItem("pranchas_form_draft"); setForm({ asset_number: "", type: "", capacity: "", year: "", plate: "", chassis: "", status: "Ativo", fleet: "", conjunto: "", is_set: false, asset_number2: "", plate2: "", chassis2: "" }); }}>Cancelar</button>
-            </div>
-          </form>
-        </div>
-      )}
-      <div className="card p-6 animate-fade overflow-x-auto hidden md:block">
-        <table className="table md:min-w-[1100px] min-w-full">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Frota</th>
-              <th>Conjunto</th>
-              <th>Tipo</th>
-              <th>Ano</th>
-              <th>Capacidade</th>
-              <th>Placa</th>
-              <th>Chassi</th>
-              <th>Status</th>
-              <th>Ações</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((it, idx) => (
-              <tr key={it.id} className={`${idx % 2 === 0 ? 'bg-slate-50 dark:bg-slate-800' : 'bg-white dark:bg-slate-700'} hover:bg-slate-100 dark:hover:bg-slate-600`}>
-                <td>{it.id}</td>
-                <td>
-                  <div>{it.asset_number || "-"}</div>
-                  {it.is_set && it.asset_number2 && <div className="text-xs text-slate-500 dark:text-slate-400">{it.asset_number2}</div>}
-                </td>
-                <td>{it.conjunto || "-"}</td>
-                <td>{it.type || "-"}</td>
-                <td>{it.year ?? "-"}</td>
-                <td>{it.capacity ?? "-"}</td>
-                <td>
-                  <div>{it.plate || "-"}</div>
-                  {it.is_set && it.plate2 && <div className="text-xs text-slate-500 dark:text-slate-400">{it.plate2}</div>}
-                </td>
-                <td>
-                  <div>{it.chassis || "-"}</div>
-                  {it.is_set && it.chassis2 && <div className="text-xs text-slate-500 dark:text-slate-400">{it.chassis2}</div>}
-                </td>
-                <td className="p-4">
-                  <span
-                    className={`px-2 py-1 rounded-full text-xs font-medium ${
-                      it.status === "Ativo"
-                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
-                        : "bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-400"
-                    }`}
-                  >
-                    {it.status}
-                  </span>
-                </td>
-                <td className="p-4 text-right">
-                  <div className="flex justify-end gap-2">
-                    <button onClick={() => edit(it)} className="p-2 text-yellow-600 hover:bg-yellow-50 dark:text-yellow-400 dark:hover:bg-yellow-900/20 rounded-lg transition-colors" title="Editar">
-                      <span className="material-icons text-lg">edit</span>
-                    </button>
-                    <button onClick={() => delConfirm(it.id)} className="p-2 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20 rounded-lg transition-colors" title="Excluir">
-                      <span className="material-icons text-lg">delete</span>
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-100 dark:border-slate-700 overflow-hidden md:hidden">
-        <div className="divide-y divide-slate-100 dark:divide-slate-700">
-          {items.slice(0, pageSize).map((it) => (
-            <div key={it.id} className="p-4 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
-              <div className="flex justify-between items-start mb-2">
-                <div>
-                  <div className="font-semibold text-slate-800 dark:text-slate-200">
-                    {it.asset_number || "Reboque"}
-                    {it.is_set && it.asset_number2 && <span className="text-sm font-normal text-slate-500 ml-2">/ {it.asset_number2}</span>}
-                  </div>
-                  <div className="text-sm text-slate-500 dark:text-slate-400">{it.type || "-"}</div>
-                </div>
-                <span
-                  className={`px-2 py-1 rounded-full text-xs font-medium ${
-                    it.status === "Ativo"
-                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400"
-                      : "bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-400"
-                  }`}
-                >
-                  {it.status}
-                </span>
-              </div>
-              <div className="text-sm text-slate-500 dark:text-slate-400 mt-2 space-y-1">
-                <div className="flex justify-between"><span>Placa:</span> <span className="font-medium">{it.plate || "-"}</span></div>
-                {it.is_set && it.plate2 && <div className="flex justify-between"><span>Placa 2:</span> <span className="font-medium">{it.plate2}</span></div>}
-                <div className="flex justify-between"><span>Conjunto:</span> <span className="font-medium">{it.conjunto || "-"}</span></div>
-              </div>
-              <div className="flex justify-end gap-2 mt-3">
-                <button className="p-2 text-yellow-600 hover:bg-yellow-50 dark:text-yellow-400 dark:hover:bg-yellow-900/20 rounded-lg transition-colors" onClick={() => edit(it)}><span className="material-icons text-lg">edit</span></button>
-                <button className="p-2 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20 rounded-lg transition-colors" onClick={() => delConfirm(it.id)}><span className="material-icons text-lg">delete</span></button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between mt-4 p-2 bg-white dark:bg-slate-800 rounded-lg shadow-sm border border-slate-100 dark:border-slate-700">
-        <div className="text-sm text-slate-500 dark:text-slate-400">
-          Página {page} de {totalPages || 1}
-        </div>
-        <div className="flex items-center gap-2">
-          <button 
-            className="btn btn-sm border border-slate-300 dark:border-slate-600" 
-            onClick={() => handlePageChange(page - 1)}
-            disabled={page <= 1}
-          >
-            Anterior
+    <div className="space-y-6 pb-12">
+      <PageHeader
+        title="Reboques & Pranchas"
+        subtitle="Gerencie pranchas, reboques simples e conjuntos duplos com capacidade de carga"
+        icon={Container}
+        actions={
+          <button type="button" onClick={openNew} className="btn btn-primary btn-sm">
+            <Plus className="w-4 h-4" /> Novo Reboque
           </button>
-          <button 
-            className="btn btn-sm border border-slate-300 dark:border-slate-600" 
-            onClick={() => handlePageChange(page + 1)}
-            disabled={page >= totalPages}
-          >
-            Próxima
-          </button>
-          <select
-            className="select select-sm !py-1 dark:bg-slate-700 dark:border-slate-600"
-            value={pageSize}
+        }
+      />
+
+      {/* Search Bar */}
+      <div className="card p-4">
+        <div className="relative max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            className="input !pl-10"
+            placeholder="Filtrar por frota, placa, conjunto ou tipo..."
+            value={searchTerm}
             onChange={(e) => {
-              setPageSize(Number(e.target.value));
+              setSearchTerm(e.target.value);
               setPage(1);
             }}
-          >
-            <option value={10}>10</option>
-            <option value={20}>20</option>
-            <option value={50}>50</option>
-          </select>
+          />
         </div>
       </div>
+
+      {/* Table / Mobile Cards */}
+      <div className="table-wrapper">
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {items.length === 0 ? (
+            <EmptyState
+              icon={Container}
+              title="Nenhum reboque encontrado"
+              description="Cadastre uma prancha ou reboque para começar."
+              action={
+                <button type="button" onClick={openNew} className="btn btn-primary btn-sm">
+                  <Plus className="w-4 h-4" /> Novo Reboque
+                </button>
+              }
+            />
+          ) : (
+            items.map((it) => (
+              <div key={it.id} className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white text-sm">
+                      {it.asset_number || "Reboque"}
+                      {it.is_set && it.asset_number2 && (
+                        <span className="text-xs font-normal text-slate-500 ml-1.5">/ {it.asset_number2}</span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {it.type || "-"} • {it.year || "-"}
+                    </div>
+                  </div>
+                  <StatusBadge status={it.status} />
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>Placa: {it.plate || "-"}</span>
+                  {it.is_set && it.plate2 && <span>Placa 2: {it.plate2}</span>}
+                  {it.conjunto && <span>Conjunto: {it.conjunto}</span>}
+                </div>
+                <div className="flex justify-end gap-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    onClick={() => openEdit(it)}
+                    className="btn-icon text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/15"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => setConfirmDeleteId(it.id)}
+                    className="btn-icon text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
+          {items.length === 0 ? (
+            <EmptyState
+              icon={Container}
+              title="Nenhum reboque encontrado"
+              description="Cadastre uma prancha ou reboque para começar."
+              action={
+                <button type="button" onClick={openNew} className="btn btn-primary btn-sm">
+                  <Plus className="w-4 h-4" /> Novo Reboque
+                </button>
+              }
+            />
+          ) : (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Frota / Ativo</th>
+                  <th>Conjunto</th>
+                  <th>Tipo</th>
+                  <th>Ano</th>
+                  <th>Capacidade</th>
+                  <th>Placa</th>
+                  <th>Chassi</th>
+                  <th>Status</th>
+                  <th className="text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((it) => (
+                  <tr key={it.id}>
+                    <td className="font-semibold text-slate-900 dark:text-white">#{it.id}</td>
+                    <td>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">{it.asset_number || "-"}</div>
+                      {it.is_set && it.asset_number2 && (
+                        <div className="text-xs text-slate-500">{it.asset_number2}</div>
+                      )}
+                    </td>
+                    <td>{it.conjunto || "-"}</td>
+                    <td>{it.type || "-"}</td>
+                    <td>{it.year ?? "-"}</td>
+                    <td>{it.capacity != null ? `${formatNumber(it.capacity, 0)} kg` : "-"}</td>
+                    <td className="font-mono">
+                      <div>{it.plate || "-"}</div>
+                      {it.is_set && it.plate2 && <div className="text-xs text-slate-500">{it.plate2}</div>}
+                    </td>
+                    <td className="font-mono text-xs">
+                      <div className="max-w-[130px] truncate" title={it.chassis || ""}>
+                        {it.chassis || "-"}
+                      </div>
+                      {it.is_set && it.chassis2 && (
+                        <div className="text-slate-500 max-w-[130px] truncate" title={it.chassis2}>
+                          {it.chassis2}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <StatusBadge status={it.status} />
+                    </td>
+                    <td className="text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => openEdit(it)}
+                          className="btn-icon text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/15"
+                          title="Editar"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteId(it.id)}
+                          className="btn-icon text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                          title="Excluir"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      <Pagination
+        page={page}
+        totalPages={totalPages}
+        totalItems={totalItems}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={(s) => {
+          setPageSize(s);
+          setPage(1);
+        }}
+      />
+
+      {/* Form Modal */}
+      <Modal
+        open={showForm}
+        onClose={() => {
+          setShowForm(false);
+          setEditing(null);
+        }}
+        title={editing ? `Editar Reboque #${editing.id}` : "Novo Reboque / Prancha"}
+        subtitle="Informe o tipo, capacidade e identificação dos reboques"
+        icon={Container}
+        size="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setShowForm(false);
+                setEditing(null);
+              }}
+            >
+              Cancelar
+            </button>
+            <button type="submit" form="prancha-form" disabled={saving} className="btn btn-primary px-6">
+              <Save className="w-4 h-4" />
+              {saving ? "Salvando..." : editing ? "Salvar Alterações" : "Cadastrar"}
+            </button>
+          </>
+        }
+      >
+        <form id="prancha-form" onSubmit={submit} onKeyDown={handleEnterNavigation} className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <FormField label="Tipo de Reboque" required className="sm:col-span-2">
+              <select
+                className="select"
+                value={form.type}
+                onChange={(e) => {
+                  const tp = e.target.value;
+                  setForm({
+                    ...form,
+                    type: tp,
+                    capacity: PRANCHA_CAPACITY_MAP[tp] ? String(PRANCHA_CAPACITY_MAP[tp]) : "",
+                  });
+                }}
+              >
+                <option value="">Selecione...</option>
+                {PRANCHA_TYPES.map((t) => (
+                  <option key={t.label} value={t.label}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </FormField>
+
+            <FormField label="Capacidade (kg)">
+              <input className="input" value={form.capacity} readOnly placeholder="Automática" />
+            </FormField>
+
+            <FormField label="Ano" required>
+              <input
+                className="input"
+                placeholder="Ex: 2022"
+                inputMode="numeric"
+                value={form.year}
+                onChange={(e) => setForm({ ...form, year: e.target.value.replace(/[^0-9]/g, "").slice(0, 4) })}
+              />
+            </FormField>
+
+            <FormField label="Status">
+              <select
+                className="select"
+                value={form.status}
+                onChange={(e) => setForm({ ...form, status: e.target.value })}
+              >
+                {TRUCK_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </FormField>
+
+            {supportsSet && (
+              <FormField label="Conjunto" className="sm:col-span-3">
+                <div className="flex items-center gap-2">
+                  <input
+                    className="input flex-1"
+                    placeholder="Identificação do conjunto"
+                    value={form.conjunto}
+                    disabled={form.conjunto === "N/A"}
+                    onChange={(e) => setForm({ ...form, conjunto: e.target.value })}
+                  />
+                  <label className="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      className="accent-blue-600 w-4 h-4"
+                      checked={form.conjunto === "N/A"}
+                      onChange={(e) => setForm({ ...form, conjunto: e.target.checked ? "N/A" : "" })}
+                    />
+                    Não se aplica
+                  </label>
+                </div>
+              </FormField>
+            )}
+          </div>
+
+          {supportsSet && (
+            <label className="flex items-center gap-3 p-3.5 rounded-xl border border-blue-200/70 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-500/10 cursor-pointer">
+              <input
+                type="checkbox"
+                className="accent-blue-600 w-4 h-4"
+                checked={form.is_set}
+                onChange={(e) => setForm({ ...form, is_set: e.target.checked })}
+              />
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                Faz parte de um conjunto duplo (Reboque 1 + Reboque 2)
+              </div>
+            </label>
+          )}
+
+          <div className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              {supportsSet && form.is_set ? "Reboque 1" : "Identificação do Reboque"}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <FormField label="Frota / Nº Ativo" required>
+                <input
+                  className="input"
+                  placeholder="Ex: PR-01"
+                  value={form.asset_number}
+                  onChange={(e) => setForm({ ...form, asset_number: e.target.value })}
+                />
+              </FormField>
+              <FormField label="Placa">
+                <input
+                  className="input font-mono uppercase"
+                  placeholder="ABC1D23"
+                  value={form.plate}
+                  onChange={(e) => setForm({ ...form, plate: maskPlate(e.target.value) })}
+                />
+              </FormField>
+              <FormField label="Chassi">
+                <input
+                  className="input font-mono uppercase"
+                  placeholder="17 caracteres"
+                  value={form.chassis}
+                  onChange={(e) => setForm({ ...form, chassis: maskChassis(e.target.value) })}
+                />
+              </FormField>
+            </div>
+          </div>
+
+          {supportsSet && form.is_set && (
+            <div className="p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Reboque 2
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <FormField label="Frota / Nº Ativo 2">
+                  <input
+                    className="input"
+                    placeholder="Ex: PR-02"
+                    value={form.asset_number2}
+                    onChange={(e) => setForm({ ...form, asset_number2: e.target.value })}
+                  />
+                </FormField>
+                <FormField label="Placa 2">
+                  <input
+                    className="input font-mono uppercase"
+                    placeholder="ABC1D23"
+                    value={form.plate2}
+                    onChange={(e) => setForm({ ...form, plate2: maskPlate(e.target.value) })}
+                  />
+                </FormField>
+                <FormField label="Chassi 2">
+                  <input
+                    className="input font-mono uppercase"
+                    placeholder="17 caracteres"
+                    value={form.chassis2}
+                    onChange={(e) => setForm({ ...form, chassis2: maskChassis(e.target.value) })}
+                  />
+                </FormField>
+              </div>
+            </div>
+          )}
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!confirmDeleteId}
+        title="Excluir reboque"
+        message="Tem certeza que deseja excluir este reboque/prancha?"
+        onConfirm={confirmDelete}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
     </div>
   );
 }

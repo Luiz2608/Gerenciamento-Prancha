@@ -2,55 +2,183 @@
 @tailwind components;
 @tailwind utilities;
 
-body { @apply bg-bg text-text dark:bg-[#0f172a] dark:text-[#f1f5f9]; }
+@layer base {
+  html {
+    height: -webkit-fill-available;
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 
-.btn { @apply inline-flex items-center justify-center px-4 py-2 rounded-xl font-medium transition-all duration-200; }
-.btn-primary { @apply bg-primary text-white hover:bg-secondary shadow-md hover:shadow-lg dark:bg-[#2563eb] dark:hover:bg-[#1e40af]; }
-.btn-secondary { @apply bg-secondary text-white hover:bg-primary shadow-md hover:shadow-lg dark:bg-[#1e40af] dark:hover:bg-[#2563eb]; }
-.input { @apply w-full px-4 py-3 rounded-xl border border-slate-300 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary dark:bg-[#1e293b] dark:border-[#334155] dark:text-[#f1f5f9]; }
-.select { @apply w-full px-4 py-3 rounded-xl border border-slate-300 focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary dark:bg-[#1e293b] dark:border-[#334155] dark:text-[#f1f5f9]; }
-.card { @apply bg-white rounded-2xl shadow-lg transition-transform duration-300 hover:shadow-xl dark:bg-[#1e293b] dark:border dark:border-[#334155]; }
-.card-hover { @apply hover:scale-105; }
-.table { @apply w-full text-sm; }
-.table th { @apply p-3 text-left text-slate-600 dark:text-[#f1f5f9]; }
-.table td { @apply p-3 dark:text-[#f1f5f9]; }
-.table tr { @apply border-t dark:border-[#334155]; }
-.table tbody tr { @apply transition-colors; }
+  body {
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    min-height: 100vh;
+    min-height: -webkit-fill-available;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    position: relative;
+  }
 
-.gradient-bg { background: linear-gradient(135deg, #1e40af 0%, #2563eb 50%, #38bdf8 100%); }
-
-@keyframes fadeIn { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: translateY(0);} }
-.animate-fade { animation: fadeIn 0.5s ease-out both; }
-
-html {
-  height: -webkit-fill-available;
+  #root {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
 }
 
-body { 
-  min-height: 100vh;
-  min-height: -webkit-fill-available;
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
-  position: relative; /* Garante que o body seja o contexto de rolagem principal */
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold
+      transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500
+      dark:focus:ring-offset-slate-900 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+
+  .btn-sm {
+    @apply px-3 py-1.5 text-xs rounded-lg;
+  }
+
+  .btn-xs {
+    @apply px-2.5 py-1 text-xs rounded-lg;
+  }
+
+  .btn-primary {
+    @apply bg-blue-600 text-white hover:bg-blue-700 shadow-sm shadow-blue-600/20 hover:shadow-md hover:shadow-blue-600/25;
+  }
+
+  .btn-secondary {
+    @apply bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200/80
+      dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:border-slate-700;
+  }
+
+  .btn-ghost {
+    @apply bg-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900
+      dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white;
+  }
+
+  .btn-danger {
+    @apply bg-red-600 text-white hover:bg-red-700 shadow-sm shadow-red-600/20;
+  }
+
+  .btn-success {
+    @apply bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm shadow-emerald-600/20;
+  }
+
+  .btn-icon {
+    @apply inline-flex items-center justify-center p-2 rounded-lg transition-colors duration-150;
+  }
+
+  .input {
+    @apply w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white text-slate-900
+      placeholder:text-slate-400 transition-all duration-150
+      focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10
+      disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed
+      dark:bg-slate-900/70 dark:border-slate-700 dark:text-slate-100 dark:placeholder:text-slate-500
+      dark:focus:border-blue-400 dark:focus:ring-blue-400/15 dark:disabled:bg-slate-800/60;
+  }
+
+  .input-error {
+    @apply border-red-500 focus:border-red-500 focus:ring-red-500/15 dark:border-red-500;
+  }
+
+  .select {
+    @apply w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-white text-slate-900
+      transition-all duration-150 cursor-pointer
+      focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10
+      disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed
+      dark:bg-slate-900/70 dark:border-slate-700 dark:text-slate-100
+      dark:focus:border-blue-400 dark:focus:ring-blue-400/15;
+  }
+
+  .label {
+    @apply block text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5;
+  }
+
+  .card {
+    @apply bg-white rounded-2xl border border-slate-200/80 shadow-soft
+      dark:bg-slate-900 dark:border-slate-800 dark:shadow-none;
+  }
+
+  .card-hover {
+    @apply transition-all duration-200 hover:-translate-y-0.5 hover:shadow-card hover:border-slate-300/80 dark:hover:border-slate-700;
+  }
+
+  .table-wrapper {
+    @apply bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-soft overflow-hidden;
+  }
+
+  .table {
+    @apply w-full text-sm text-left border-collapse;
+  }
+
+  .table thead {
+    @apply bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800;
+  }
+
+  .table th {
+    @apply px-4 py-3.5 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap;
+  }
+
+  .table td {
+    @apply px-4 py-3.5 text-slate-700 dark:text-slate-200 align-middle;
+  }
+
+  .table tbody tr {
+    @apply border-b border-slate-100 dark:border-slate-800/80 last:border-b-0 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap;
+  }
 }
 
-#root {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
+.gradient-bg {
+  background: radial-gradient(circle at 15% 20%, rgba(56, 189, 248, 0.22), transparent 45%),
+    radial-gradient(circle at 85% 80%, rgba(37, 99, 235, 0.25), transparent 50%),
+    linear-gradient(135deg, #0f172a 0%, #1e3a8a 55%, #0f172a 100%);
 }
 
-.container, .page, .content { 
-  /* Remover overflow-y: auto para deixar o container crescer e o body rolar */
-  -webkit-overflow-scrolling: touch; 
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-* { 
-  /* Remover touch-action global que pode bloquear scroll */
-  /* touch-action: pan-y; */
+@keyframes scaleUp {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
-.min-h-screen { 
-  min-height: 100vh !important; 
+.animate-fade {
+  animation: fadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-scale {
+  animation: scaleUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-slate-300 dark:bg-slate-700 rounded-full;
+}
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-slate-400 dark:bg-slate-600;
 }

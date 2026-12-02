@@ -1,15 +1,7 @@
-let sb = null;
-const getSupabase = async () => {
-  if (sb) return sb;
-  try {
-    const mod = await import("./supabaseClient.js");
-    sb = mod.supabase;
-  } catch (e) {
-    console.warn("Dynamic import of supabaseClient failed", e);
-    sb = null;
-  }
-  return sb;
-};
+import { supabase as sbClient } from "./supabaseClient.js";
+
+let sb = sbClient;
+const getSupabase = async () => sb;
 
 const KEY = "prancha_json_db";
 
@@ -262,6 +254,12 @@ async function fetchJson(path, fallback) {
 }
 
 const computeKm = (a, b) => (a == null || b == null ? 0 : Math.max(0, Number(b) - Number(a)));
+const computeTotalCost = (t) =>
+  Number(t?.fuel_liters || 0) * Number(t?.fuel_price || 0) +
+  Number(t?.tolls || 0) +
+  Number(t?.other_costs || 0) +
+  Number(t?.maintenance_cost || 0) +
+  Number(t?.driver_daily || 0);
 const computeMinutes = (date, s, e, endDate) => {
   if (!date || !s || !e) return 0;
   
@@ -475,10 +473,26 @@ export async function getMotoristas(opts = {}) {
   } else {
     if (sb && isOnline()) {
       const { data } = await sb.from("motoristas").select("*").order("id", { ascending: false });
-      rows = Array.isArray(data) ? data : [];
+      const remoteRows = Array.isArray(data) ? data : [];
       const db = getDB();
-      db.motoristas = rows.slice();
-      setDB(db);
+      if (db && Array.isArray(db.motoristas)) {
+        rows = remoteRows.map((r) => {
+          const local = db.motoristas.find((d) => String(d.id) === String(r.id));
+          if (!local) return r;
+          return {
+            ...r,
+            cnh_number: r.cnh_number ?? local.cnh_number ?? null,
+            cnh_category: r.cnh_category ?? local.cnh_category ?? null,
+            salary_base: r.salary_base ?? local.salary_base ?? 0,
+            charges_percent: r.charges_percent ?? local.charges_percent ?? 0,
+            daily_cost: r.daily_cost ?? local.daily_cost ?? 0,
+          };
+        });
+        db.motoristas = rows.slice();
+        setDB(db);
+      } else {
+        rows = remoteRows;
+      }
     } else {
       rows = getDB().motoristas.slice().reverse();
     }
@@ -486,7 +500,12 @@ export async function getMotoristas(opts = {}) {
 
   if (search) {
     const s = search.toLowerCase();
-    rows = rows.filter((r) => r.name.toLowerCase().includes(s) || (r.cpf && r.cpf.includes(s)));
+    rows = rows.filter(
+      (r) =>
+        (r.name || "").toLowerCase().includes(s) ||
+        (r.cpf && r.cpf.toLowerCase().includes(s)) ||
+        (r.cnh_number && String(r.cnh_number).includes(s))
+    );
   }
 
   if (page && pageSize) {
@@ -497,18 +516,37 @@ export async function getMotoristas(opts = {}) {
 }
 export async function saveMotorista(data) {
   await initLoad();
+  const payloadBase = {
+    name: data.name,
+    cpf: data.cpf || null,
+    cnh_number: data.cnh_number || null,
+    cnh_category: data.cnh_category || null,
+    status: data.status || "Ativo",
+  };
+  const payload = {
+    ...payloadBase,
+    salary_base: data.salary_base != null && data.salary_base !== "" ? Number(data.salary_base) : 0,
+    charges_percent: data.charges_percent != null && data.charges_percent !== "" ? Number(data.charges_percent) : 0,
+    daily_cost: data.daily_cost != null && data.daily_cost !== "" ? Number(data.daily_cost) : 0,
+  };
   if (API_URL) {
-    const r = await api("/api/motoristas", { method: "POST", body: JSON.stringify({ name: data.name, cpf: data.cpf || null, cnh_number: data.cnh_number || null, cnh_category: data.cnh_category || null, status: data.status || "Ativo" }) });
+    const r = await api("/api/motoristas", { method: "POST", body: JSON.stringify(payload) });
     return await r.json();
   }
-  const payload = { name: data.name, cpf: data.cpf || null, cnh_number: data.cnh_number || null, cnh_category: data.cnh_category || null, status: data.status || "Ativo" };
   if (sb && isOnline()) {
-    const { data: row, error } = await sb.from("motoristas").insert([payload]).select().single();
-    if (error) { console.error("Supabase insert error", error); throw error; }
+    let row = null;
+    const ins1 = await sb.from("motoristas").insert([payload]).select().single();
+    if (ins1.error || !ins1.data) {
+      const ins2 = await sb.from("motoristas").insert([payloadBase]).select().single();
+      if (ins2.error) { console.error("Supabase insert error", ins2.error); throw ins2.error; }
+      row = ins2.data ? { ...ins2.data, salary_base: payload.salary_base, charges_percent: payload.charges_percent, daily_cost: payload.daily_cost } : null;
+    } else {
+      row = ins1.data;
+    }
     if (!row) throw new Error("Erro ao salvar: retorno vazio");
     const db = getDB();
     const idx = db.motoristas.findIndex((d) => d.id === row.id);
-    if (idx>=0) db.motoristas[idx] = row; else db.motoristas.push(row);
+    if (idx >= 0) db.motoristas[idx] = row; else db.motoristas.push(row);
     setDB(db);
     return row;
   }
@@ -522,28 +560,47 @@ export async function saveMotorista(data) {
 }
 export async function updateMotorista(id, data) {
   await initLoad();
+  const payloadBase = {
+    name: data.name,
+    cpf: data.cpf || null,
+    cnh_number: data.cnh_number || null,
+    cnh_category: data.cnh_category || null,
+    status: data.status || "Ativo",
+  };
+  const payload = {
+    ...payloadBase,
+    salary_base: data.salary_base != null && data.salary_base !== "" ? Number(data.salary_base) : 0,
+    charges_percent: data.charges_percent != null && data.charges_percent !== "" ? Number(data.charges_percent) : 0,
+    daily_cost: data.daily_cost != null && data.daily_cost !== "" ? Number(data.daily_cost) : 0,
+  };
   if (API_URL) {
-    const r = await api(`/api/motoristas/${id}`, { method: "PUT", body: JSON.stringify({ name: data.name, cpf: data.cpf || null, cnh_number: data.cnh_number || null, cnh_category: data.cnh_category || null, status: data.status || "Ativo" }) });
+    const r = await api(`/api/motoristas/${id}`, { method: "PUT", body: JSON.stringify(payload) });
     return await r.json();
   }
-  const payload = { name: data.name, cpf: data.cpf || null, cnh_number: data.cnh_number || null, cnh_category: data.cnh_category || null, status: data.status || "Ativo" };
   if (sb && isOnline()) {
-    const { data: row, error } = await sb.from("motoristas").update(payload).eq("id", id).select().single();
-    if (error) { console.error("Supabase update error", error); throw error; }
+    let row = null;
+    const up1 = await sb.from("motoristas").update(payload).eq("id", id).select().single();
+    if (up1.error || !up1.data) {
+      const up2 = await sb.from("motoristas").update(payloadBase).eq("id", id).select().single();
+      if (up2.error) { console.error("Supabase update error", up2.error); throw up2.error; }
+      row = up2.data ? { ...up2.data, salary_base: payload.salary_base, charges_percent: payload.charges_percent, daily_cost: payload.daily_cost } : null;
+    } else {
+      row = up1.data;
+    }
     if (!row) throw new Error("Erro ao atualizar: retorno vazio");
     const db = getDB();
     const i = db.motoristas.findIndex((d) => d.id === id);
-    if (i>=0) db.motoristas[i] = row; else db.motoristas.push(row);
+    if (i >= 0) db.motoristas[i] = row; else db.motoristas.push(row);
     setDB(db);
     return row;
   }
   const db = getDB();
   const i = db.motoristas.findIndex((d) => d.id === id);
-  if (i>=0) db.motoristas[i] = { id, ...payload };
+  if (i >= 0) db.motoristas[i] = { id, ...payload };
   else db.motoristas.push({ id, ...payload });
   setDB(db);
   enqueue({ table: "motoristas", op: "update", payload, localId: id });
-  return db.motoristas[i>=0?i:db.motoristas.length-1];
+  return db.motoristas[i >= 0 ? i : db.motoristas.length - 1];
 }
 export async function deleteMotorista(id) { await initLoad(); if (API_URL) { await api(`/api/motoristas/${id}`, { method: "DELETE" }); return { ok: true }; } if (sb && isOnline()) { await sb.from("motoristas").delete().eq("id", id); const db = getDB(); db.motoristas = db.motoristas.filter((d) => d.id !== id); setDB(db); return { ok: true }; } const db = getDB(); db.motoristas = db.motoristas.filter((d) => d.id !== id); setDB(db); enqueue({ table: "motoristas", op: "delete", localId: id }); return { ok: true }; }
 
@@ -591,7 +648,7 @@ export async function getViagens(opts = {}) {
         return tr && String(tr.plate || "").toLowerCase().includes(plate.toLowerCase());
       });
     }
-    rows = rows.map((t) => ({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) + Number(t.other_costs || 0) + Number(t.maintenance_cost || 0) + Number(t.driver_daily || 0) }));
+    rows = rows.map((t) => ({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: computeTotalCost(t) }));
     const total = rows.length;
     const offset = (Number(page) - 1) * Number(pageSize);
     const data = rows.slice(offset, offset + Number(pageSize));
@@ -615,82 +672,142 @@ export async function getViagens(opts = {}) {
     const tr = db.caminhoes.find((x) => x.id === t.truck_id);
     return tr && (tr.plate || "").toLowerCase().includes(plate.toLowerCase());
   });
-  rows = rows.map((t) => ({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) + Number(t.other_costs || 0) + Number(t.maintenance_cost || 0) + Number(t.driver_daily || 0) }));
+  rows = rows.map((t) => ({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: computeTotalCost(t) }));
   const total = rows.length;
   const offset = (Number(page) - 1) * Number(pageSize);
   const data = rows.slice(offset, offset + Number(pageSize));
   return { data, total, page: Number(page), pageSize: Number(pageSize) };
 }
-export async function getViagem(id) { await initLoad(); if (API_URL) { const r = await api(`/api/viagens/${id}`); if (!r.ok) return null; const j = await r.json(); return { ...j, end_date: j.end_date || j.date }; } if (sb && isOnline()) { const { data: t } = await sb.from("viagens").select("*").eq("id", Number(id)).single(); if (!t) return null; return { ...t, end_date: t.end_date || t.date, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date || t.date) }; } const db = getDB(); const t = db.viagens.find((x) => x.id === Number(id)); if (!t) return null; return { ...t, end_date: t.end_date || t.date, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date || t.date) }; }
-export async function saveViagem(data) { await initLoad(); if (API_URL) { const r = await api("/api/viagens", { method: "POST", body: JSON.stringify(data) }); return await r.json(); } if (sb && isOnline()) { const status = data.status || computeStatus(data.end_time, data.km_end); const payload = { date: data.date, driver_id: Number(data.driver_id), truck_id: data.truck_id != null ? Number(data.truck_id) : null, prancha_id: data.prancha_id != null ? Number(data.prancha_id) : null, destination: data.destination || null, location: data.location || null, service_type: data.service_type || null, description: data.description || null, start_time: data.start_time || null, end_time: data.end_time || null, km_start: data.km_start != null ? Number(data.km_start) : null, km_end: data.km_end != null ? Number(data.km_end) : null, fuel_liters: data.fuel_liters != null ? Number(data.fuel_liters) : 0, fuel_price: data.fuel_price != null ? Number(data.fuel_price) : 0, other_costs: data.other_costs != null ? Number(data.other_costs) : 0, maintenance_cost: data.maintenance_cost != null ? Number(data.maintenance_cost) : 0, driver_daily: data.driver_daily != null ? Number(data.driver_daily) : 0,
-      tolls: data.tolls != null ? Number(data.tolls) : 0,
-      freight_value: data.freight_value != null ? Number(data.freight_value) : 0,
-      origin: data.origin || null,
-      cargo_qty: data.cargo_qty || null,
-      trip_type: data.trip_type || 'one_way',
-      planned_km: data.planned_km != null ? Number(data.planned_km) : 0,
-      planned_duration: data.planned_duration || null,
-      planned_fuel_liters: data.planned_fuel_liters != null ? Number(data.planned_fuel_liters) : 0,
-      planned_toll_cost: data.planned_toll_cost != null ? Number(data.planned_toll_cost) : 0,
-      planned_driver_cost: data.planned_driver_cost != null ? Number(data.planned_driver_cost) : 0,
-      planned_maintenance: data.planned_maintenance != null ? Number(data.planned_maintenance) : 0,
-      planned_total_cost: data.planned_total_cost != null ? Number(data.planned_total_cost) : 0,
-      requester: data.requester || null,
-      status
-    };
-  const { data: row, error } = await sb.from("viagens").insert([payload]).select().single();
-  if (error) throw error;
-  if (row) {
-    if (row.truck_id != null && row.km_end != null) { await sb.from("caminhoes").update({ km_current: Number(row.km_end) }).eq("id", Number(row.truck_id)); }
-    return { ...row, km_rodado: computeKm(row.km_start, row.km_end), horas: computeHours(row.date, row.start_time, row.end_time, row.end_date || row.date), total_cost: Number(row.fuel_liters || 0) * Number(row.fuel_price || 0) + Number(row.other_costs || 0) + Number(row.maintenance_cost || 0) + Number(row.driver_daily || 0) };
+export async function getViagem(id) {
+  await initLoad();
+  if (API_URL) {
+    const r = await api(`/api/viagens/${id}`);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return { ...j, end_date: j.end_date || j.date, total_cost: computeTotalCost(j) };
   }
-}
-const db = getDB(); const id = db.seq.viagens++; const status = data.status || computeStatus(data.end_time, data.km_end); const t = { id, date: data.date, end_date: data.end_date || data.date, driver_id: Number(data.driver_id), truck_id: data.truck_id != null ? Number(data.truck_id) : null, prancha_id: data.prancha_id != null ? Number(data.prancha_id) : null, destination: data.destination || null, location: data.location || null, service_type: data.service_type || null, description: data.description || null, start_time: data.start_time || null, end_time: data.end_time || null, km_start: data.km_start != null ? Number(data.km_start) : null, km_end: data.km_end != null ? Number(data.km_end) : null, fuel_liters: data.fuel_liters != null ? Number(data.fuel_liters) : 0, fuel_price: data.fuel_price != null ? Number(data.fuel_price) : 0, other_costs: data.other_costs != null ? Number(data.other_costs) : 0, maintenance_cost: data.maintenance_cost != null ? Number(data.maintenance_cost) : 0, driver_daily: data.driver_daily != null ? Number(data.driver_daily) : 0, tolls: data.tolls != null ? Number(data.tolls) : 0, freight_value: data.freight_value != null ? Number(data.freight_value) : 0, origin: data.origin || null, cargo_qty: data.cargo_qty || null, planned_km: data.planned_km != null ? Number(data.planned_km) : 0, planned_duration: data.planned_duration || null, planned_fuel_liters: data.planned_fuel_liters != null ? Number(data.planned_fuel_liters) : 0, planned_toll_cost: data.planned_toll_cost != null ? Number(data.planned_toll_cost) : 0, planned_driver_cost: data.planned_driver_cost != null ? Number(data.planned_driver_cost) : 0, planned_maintenance: data.planned_maintenance != null ? Number(data.planned_maintenance) : 0, planned_total_cost: data.planned_total_cost != null ? Number(data.planned_total_cost) : 0, requester: data.requester || null, status }; db.viagens.push(t); if (t.truck_id != null && t.km_end != null) { const ti = db.caminhoes.findIndex((d) => d.id === Number(t.truck_id)); if (ti>=0) db.caminhoes[ti] = { ...db.caminhoes[ti], km_current: Number(t.km_end) }; } setDB(db); enqueue({ table: "viagens", op: "insert", payload: t, localId: id }); return { ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) + Number(t.other_costs || 0) + Number(t.maintenance_cost || 0) + Number(t.driver_daily || 0) }; }
-export async function updateViagem(id, data) { await initLoad(); if (API_URL) { const r = await api(`/api/viagens/${id}`, { method: "PUT", body: JSON.stringify(data) }); return await r.json(); }
   if (sb && isOnline()) {
-    const status = data.status || computeStatus(data.end_time, data.km_end);
-    const payload = {
-      date: data.date,
-      driver_id: Number(data.driver_id),
-      truck_id: data.truck_id != null ? Number(data.truck_id) : null,
-      prancha_id: data.prancha_id != null ? Number(data.prancha_id) : null,
-      destination: data.destination || null,
-      location: data.location || null,
-      service_type: data.service_type || null,
-      description: data.description || null,
-      start_time: data.start_time || null,
-      end_time: data.end_time || null,
-      km_start: data.km_start != null ? Number(data.km_start) : null,
-      km_end: data.km_end != null ? Number(data.km_end) : null,
-      fuel_liters: data.fuel_liters != null ? Number(data.fuel_liters) : 0,
-      fuel_price: data.fuel_price != null ? Number(data.fuel_price) : 0,
-      other_costs: data.other_costs != null ? Number(data.other_costs) : 0,
-      maintenance_cost: data.maintenance_cost != null ? Number(data.maintenance_cost) : 0,
-      driver_daily: data.driver_daily != null ? Number(data.driver_daily) : 0,
-      tolls: data.tolls != null ? Number(data.tolls) : 0,
-      freight_value: data.freight_value != null ? Number(data.freight_value) : 0,
-      origin: data.origin || null,
-      cargo_qty: data.cargo_qty || null,
-      trip_type: data.trip_type || 'one_way',
-      planned_km: data.planned_km != null ? Number(data.planned_km) : 0,
-      planned_duration: data.planned_duration || null,
-      planned_fuel_liters: data.planned_fuel_liters != null ? Number(data.planned_fuel_liters) : 0,
-      planned_toll_cost: data.planned_toll_cost != null ? Number(data.planned_toll_cost) : 0,
-      planned_driver_cost: data.planned_driver_cost != null ? Number(data.planned_driver_cost) : 0,
-      planned_maintenance: data.planned_maintenance != null ? Number(data.planned_maintenance) : 0,
-      planned_total_cost: data.planned_total_cost != null ? Number(data.planned_total_cost) : 0,
-      requester: data.requester || null,
-      status
-    };
-  const { data: row, error } = await sb.from("viagens").update(payload).eq("id", Number(id)).select().single();
-  if (error) throw error;
-  if (row) {
-    if (row.truck_id != null && row.km_end != null) { await sb.from("caminhoes").update({ km_current: Number(row.km_end) }).eq("id", Number(row.truck_id)); }
-    return { ...row, km_rodado: computeKm(row.km_start, row.km_end), horas: computeHours(row.date, row.start_time, row.end_time, row.end_date || row.date), total_cost: Number(row.fuel_liters || 0) * Number(row.fuel_price || 0) + Number(row.other_costs || 0) + Number(row.maintenance_cost || 0) + Number(row.driver_daily || 0) };
+    const { data: t } = await sb.from("viagens").select("*").eq("id", Number(id)).single();
+    if (!t) return null;
+    return { ...t, end_date: t.end_date || t.date, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date || t.date), total_cost: computeTotalCost(t) };
   }
+  const db = getDB();
+  const t = db.viagens.find((x) => x.id === Number(id));
+  if (!t) return null;
+  return { ...t, end_date: t.end_date || t.date, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date || t.date), total_cost: computeTotalCost(t) };
 }
-const db = getDB(); const i = db.viagens.findIndex((t) => t.id === Number(id)); const status = data.status || computeStatus(data.end_time, data.km_end); if (i>=0) db.viagens[i] = { id: Number(id), date: data.date, end_date: data.end_date || data.date, driver_id: Number(data.driver_id), truck_id: data.truck_id != null ? Number(data.truck_id) : null, prancha_id: data.prancha_id != null ? Number(data.prancha_id) : null, destination: data.destination || null, location: data.location || null, service_type: data.service_type || null, description: data.description || null, start_time: data.start_time || null, end_time: data.end_time || null, km_start: data.km_start != null ? Number(data.km_start) : null, km_end: data.km_end != null ? Number(data.km_end) : null, fuel_liters: data.fuel_liters != null ? Number(data.fuel_liters) : 0, fuel_price: data.fuel_price != null ? Number(data.fuel_price) : 0, other_costs: data.other_costs != null ? Number(data.other_costs) : 0, maintenance_cost: data.maintenance_cost != null ? Number(data.maintenance_cost) : 0, driver_daily: data.driver_daily != null ? Number(data.driver_daily) : 0, tolls: data.tolls != null ? Number(data.tolls) : 0, freight_value: data.freight_value != null ? Number(data.freight_value) : 0, origin: data.origin || null, cargo_qty: data.cargo_qty || null, planned_km: data.planned_km != null ? Number(data.planned_km) : 0, planned_duration: data.planned_duration || null, planned_fuel_liters: data.planned_fuel_liters != null ? Number(data.planned_fuel_liters) : 0, planned_toll_cost: data.planned_toll_cost != null ? Number(data.planned_toll_cost) : 0, planned_driver_cost: data.planned_driver_cost != null ? Number(data.planned_driver_cost) : 0, planned_maintenance: data.planned_maintenance != null ? Number(data.planned_maintenance) : 0, planned_total_cost: data.planned_total_cost != null ? Number(data.planned_total_cost) : 0, requester: data.requester || null, status }; const t = db.viagens[i]; if (t.truck_id != null && t.km_end != null) { const ti = db.caminhoes.findIndex((d) => d.id === Number(t.truck_id)); if (ti>=0) db.caminhoes[ti] = { ...db.caminhoes[ti], km_current: Number(t.km_end) }; } setDB(db);
-enqueue({ table: "viagens", op: "update", payload: t, localId: Number(id) }); return { ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) + Number(t.other_costs || 0) + Number(t.maintenance_cost || 0) + Number(t.driver_daily || 0) };
+
+function buildViagemPayload(data) {
+  const status = data.status || computeStatus(data.end_time, data.km_end);
+  return {
+    date: data.date,
+    end_date: data.end_date || data.date,
+    driver_id: Number(data.driver_id),
+    truck_id: data.truck_id != null ? Number(data.truck_id) : null,
+    prancha_id: data.prancha_id != null ? Number(data.prancha_id) : null,
+    destination: data.destination || null,
+    location: data.location || null,
+    service_type: data.service_type || null,
+    description: data.description || null,
+    start_time: data.start_time || null,
+    end_time: data.end_time || null,
+    km_start: data.km_start != null ? Number(data.km_start) : null,
+    km_end: data.km_end != null ? Number(data.km_end) : null,
+    fuel_liters: data.fuel_liters != null ? Number(data.fuel_liters) : 0,
+    fuel_price: data.fuel_price != null ? Number(data.fuel_price) : 0,
+    other_costs: data.other_costs != null ? Number(data.other_costs) : 0,
+    maintenance_cost: data.maintenance_cost != null ? Number(data.maintenance_cost) : 0,
+    driver_daily: data.driver_daily != null ? Number(data.driver_daily) : 0,
+    tolls: data.tolls != null ? Number(data.tolls) : 0,
+    freight_value: data.freight_value != null ? Number(data.freight_value) : 0,
+    origin: data.origin || null,
+    cargo_qty: data.cargo_qty || null,
+    trip_type: data.trip_type || "one_way",
+    planned_km: data.planned_km != null ? Number(data.planned_km) : 0,
+    planned_duration: data.planned_duration || null,
+    planned_fuel_liters: data.planned_fuel_liters != null ? Number(data.planned_fuel_liters) : 0,
+    planned_toll_cost: data.planned_toll_cost != null ? Number(data.planned_toll_cost) : 0,
+    planned_driver_cost: data.planned_driver_cost != null ? Number(data.planned_driver_cost) : 0,
+    planned_maintenance: data.planned_maintenance != null ? Number(data.planned_maintenance) : 0,
+    planned_total_cost: data.planned_total_cost != null ? Number(data.planned_total_cost) : 0,
+    requester: data.requester || null,
+    status,
+  };
+}
+
+export async function saveViagem(data) {
+  await initLoad();
+  if (API_URL) {
+    const r = await api("/api/viagens", { method: "POST", body: JSON.stringify(data) });
+    return await r.json();
+  }
+  const payload = buildViagemPayload(data);
+  if (sb && isOnline()) {
+    let { data: row, error } = await sb.from("viagens").insert([payload]).select().single();
+    if (error && String(error.message || "").includes("end_date")) {
+      const fallback = { ...payload };
+      delete fallback.end_date;
+      const retry = await sb.from("viagens").insert([fallback]).select().single();
+      row = retry.data;
+      error = retry.error;
+    }
+    if (error) throw error;
+    if (row) {
+      if (row.truck_id != null && row.km_end != null) {
+        await sb.from("caminhoes").update({ km_current: Number(row.km_end) }).eq("id", Number(row.truck_id));
+      }
+      return { ...row, end_date: row.end_date || payload.end_date, km_rodado: computeKm(row.km_start, row.km_end), horas: computeHours(row.date, row.start_time, row.end_time, row.end_date || payload.end_date), total_cost: computeTotalCost(row) };
+    }
+  }
+  const db = getDB();
+  const id = db.seq.viagens++;
+  const t = { id, ...payload };
+  db.viagens.push(t);
+  if (t.truck_id != null && t.km_end != null) {
+    const ti = db.caminhoes.findIndex((d) => d.id === Number(t.truck_id));
+    if (ti >= 0) db.caminhoes[ti] = { ...db.caminhoes[ti], km_current: Number(t.km_end) };
+  }
+  setDB(db);
+  enqueue({ table: "viagens", op: "insert", payload: t, localId: id });
+  return { ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: computeTotalCost(t) };
+}
+
+export async function updateViagem(id, data) {
+  await initLoad();
+  if (API_URL) {
+    const r = await api(`/api/viagens/${id}`, { method: "PUT", body: JSON.stringify(data) });
+    return await r.json();
+  }
+  const payload = buildViagemPayload(data);
+  if (sb && isOnline()) {
+    let { data: row, error } = await sb.from("viagens").update(payload).eq("id", Number(id)).select().single();
+    if (error && String(error.message || "").includes("end_date")) {
+      const fallback = { ...payload };
+      delete fallback.end_date;
+      const retry = await sb.from("viagens").update(fallback).eq("id", Number(id)).select().single();
+      row = retry.data;
+      error = retry.error;
+    }
+    if (error) throw error;
+    if (row) {
+      if (row.truck_id != null && row.km_end != null) {
+        await sb.from("caminhoes").update({ km_current: Number(row.km_end) }).eq("id", Number(row.truck_id));
+      }
+      return { ...row, end_date: row.end_date || payload.end_date, km_rodado: computeKm(row.km_start, row.km_end), horas: computeHours(row.date, row.start_time, row.end_time, row.end_date || payload.end_date), total_cost: computeTotalCost(row) };
+    }
+  }
+  const db = getDB();
+  const i = db.viagens.findIndex((t) => t.id === Number(id));
+  const updated = { id: Number(id), ...payload };
+  if (i >= 0) db.viagens[i] = updated;
+  else db.viagens.push(updated);
+  if (updated.truck_id != null && updated.km_end != null) {
+    const ti = db.caminhoes.findIndex((d) => d.id === Number(updated.truck_id));
+    if (ti >= 0) db.caminhoes[ti] = { ...db.caminhoes[ti], km_current: Number(updated.km_end) };
+  }
+  setDB(db);
+  enqueue({ table: "viagens", op: "update", payload: updated, localId: Number(id) });
+  return { ...updated, km_rodado: computeKm(updated.km_start, updated.km_end), horas: computeHours(updated.date, updated.start_time, updated.end_time, updated.end_date), total_cost: computeTotalCost(updated) };
 }
 export async function deleteViagem(id) { await initLoad(); if (API_URL) { await api(`/api/viagens/${id}`, { method: "DELETE" }); return { ok: true }; } if (sb && isOnline()) { await sb.from("viagens").delete().eq("id", Number(id)); return { ok: true }; } const db = getDB(); db.viagens = db.viagens.filter((t) => t.id !== Number(id)); setDB(db); enqueue({ table: "viagens", op: "delete", localId: Number(id) }); return { ok: true }; }
 
@@ -705,48 +822,92 @@ export async function deleteTipoServico(id) { await initLoad(); const db = getDB
 export async function getTruck() { await initLoad(); return getDB().config.truck || {}; }
 export async function updateTruck(data) { await initLoad(); const db = getDB(); db.config.truck = { plate: data.plate || null, model: data.model || null, year: data.year != null ? Number(data.year) : null }; setDB(db); return db.config.truck; }
 
-export async function getCaminhoes(opts = {}) { 
-  await initLoad(); 
-  const { page, pageSize } = opts;
+function buildCaminhaoPayload(data) {
+  const base = {
+    plate: data.plate || null,
+    model: data.model || null,
+    year: data.year != null && data.year !== "" ? Number(data.year) : null,
+    chassis: data.chassis || null,
+    km_current: data.km_current != null && data.km_current !== "" ? Number(data.km_current) : null,
+    fleet: data.fleet || null,
+    category: data.category || null,
+    status: data.status || "Ativo",
+  };
+  const full = {
+    ...base,
+    vehicle_value: data.vehicle_value != null && data.vehicle_value !== "" ? Number(data.vehicle_value) : 0,
+    residual_value: data.residual_value != null && data.residual_value !== "" ? Number(data.residual_value) : 0,
+    useful_life_km: data.useful_life_km != null && data.useful_life_km !== "" ? Number(data.useful_life_km) : 1000000,
+    avg_consumption: data.avg_consumption != null && data.avg_consumption !== "" ? Number(data.avg_consumption) : 2.5,
+    annual_maintenance: data.annual_maintenance != null && data.annual_maintenance !== "" ? Number(data.annual_maintenance) : 0,
+    annual_insurance: data.annual_insurance != null && data.annual_insurance !== "" ? Number(data.annual_insurance) : 0,
+    annual_taxes: data.annual_taxes != null && data.annual_taxes !== "" ? Number(data.annual_taxes) : 0,
+    annual_km: data.annual_km != null && data.annual_km !== "" ? Number(data.annual_km) : 120000,
+  };
+  return { base, full };
+}
+
+export async function getCaminhoes(opts = {}) {
+  await initLoad();
+  const { page, pageSize, search } = opts;
   let rows = [];
-  if (API_URL) { 
+  if (API_URL) {
     try {
-      const r = await api("/api/caminhoes"); 
-      const j = await r.json(); 
-      rows = Array.isArray(j) ? j : []; 
+      const r = await api("/api/caminhoes");
+      const j = await r.json();
+      rows = Array.isArray(j) ? j : [];
     } catch (e) {
       console.error("API error getCaminhoes", e);
       rows = [];
     }
   } else {
-    if (sb && isOnline()) { 
-      const { data } = await sb.from("caminhoes").select("*").order("id", { ascending: false }); 
-      const remoteRows = Array.isArray(data) ? data : []; 
-      const db = getDB(); 
+    if (sb && isOnline()) {
+      const { data } = await sb.from("caminhoes").select("*").order("id", { ascending: false });
+      const remoteRows = Array.isArray(data) ? data : [];
+      const db = getDB();
       if (db && Array.isArray(db.caminhoes)) {
-        const mergedRows = remoteRows.map(r => {
-          const local = db.caminhoes.find(p => p.id == r.id);
+        const mergedRows = remoteRows.map((r) => {
+          const local = db.caminhoes.find((p) => String(p.id) === String(r.id));
           if (local) {
-            return { 
-              ...r, 
-              chassis: local.chassis || r.chassis, 
-              plate: local.plate || r.plate, 
-              fleet: local.fleet || r.fleet,
-              category: local.category || r.category
+            return {
+              ...r,
+              chassis: r.chassis || local.chassis,
+              plate: r.plate || local.plate,
+              fleet: r.fleet || local.fleet,
+              category: r.category || local.category,
+              vehicle_value: r.vehicle_value ?? local.vehicle_value ?? 0,
+              residual_value: r.residual_value ?? local.residual_value ?? 0,
+              useful_life_km: r.useful_life_km ?? local.useful_life_km ?? 1000000,
+              avg_consumption: r.avg_consumption ?? local.avg_consumption ?? 2.5,
+              annual_maintenance: r.annual_maintenance ?? local.annual_maintenance ?? 0,
+              annual_insurance: r.annual_insurance ?? local.annual_insurance ?? 0,
+              annual_taxes: r.annual_taxes ?? local.annual_taxes ?? 0,
+              annual_km: r.annual_km ?? local.annual_km ?? 120000,
             };
           }
           return r;
         });
-        db.caminhoes = mergedRows.slice(); 
-        setDB(db); 
-        rows = mergedRows; 
+        db.caminhoes = mergedRows.slice();
+        setDB(db);
+        rows = mergedRows;
       } else {
         rows = remoteRows;
       }
     } else {
       const db = getDB();
-      rows = (db && Array.isArray(db.caminhoes)) ? db.caminhoes.slice().reverse() : []; 
+      rows = (db && Array.isArray(db.caminhoes)) ? db.caminhoes.slice().reverse() : [];
     }
+  }
+
+  if (search) {
+    const s = search.toLowerCase();
+    rows = rows.filter(
+      (r) =>
+        (r.plate || "").toLowerCase().includes(s) ||
+        (r.model || "").toLowerCase().includes(s) ||
+        (r.fleet || "").toLowerCase().includes(s) ||
+        (r.category || "").toLowerCase().includes(s)
+    );
   }
 
   if (page && pageSize) {
@@ -758,101 +919,73 @@ export async function getCaminhoes(opts = {}) {
 
 export async function saveCaminhao(data) {
   await initLoad();
+  const { base, full } = buildCaminhaoPayload(data);
   if (API_URL) {
-    const r = await api("/api/caminhoes", {
-      method: "POST",
-      body: JSON.stringify({
-        plate: data.plate || null,
-        model: data.model || null,
-        year: data.year != null ? Number(data.year) : null,
-        chassis: data.chassis || null,
-        km_current: data.km_current != null ? Number(data.km_current) : null,
-        fleet: data.fleet || null,
-        category: data.category || null,
-        status: data.status || "Ativo"
-      })
-    });
+    const r = await api("/api/caminhoes", { method: "POST", body: JSON.stringify(full) });
     return await r.json();
   }
-  // const { supabase: sb } = await import("./supabaseClient.js");
-  const payload = {
-    plate: data.plate || null,
-    model: data.model || null,
-    year: data.year != null ? Number(data.year) : null,
-    chassis: data.chassis || null,
-    km_current: data.km_current != null ? Number(data.km_current) : null,
-    fleet: data.fleet || null,
-    category: data.category || null,
-    status: data.status || "Ativo"
-  };
   if (sb && isOnline()) {
-    const { data: row } = await sb.from("caminhoes").insert([payload]).select().single();
-    const db = getDB();
-    if (db && Array.isArray(db.caminhoes)) {
-        const idx = db.caminhoes.findIndex((d) => d.id == row.id);
-        const localRow = { ...row, chassis: payload.chassis || row.chassis, plate: payload.plate || row.plate, fleet: payload.fleet || row.fleet, category: payload.category || row.category };
-        if (idx >= 0) db.caminhoes[idx] = localRow;
-        else db.caminhoes.push(localRow);
-        setDB(db);
+    let row = null;
+    const ins1 = await sb.from("caminhoes").insert([full]).select().single();
+    if (ins1.error || !ins1.data) {
+      const ins2 = await sb.from("caminhoes").insert([base]).select().single();
+      if (ins2.error) throw ins2.error;
+      row = ins2.data ? { ...full, ...ins2.data } : null;
+    } else {
+      row = ins1.data;
     }
-    return row; // Return row from Supabase
+    const db = getDB();
+    if (row && db && Array.isArray(db.caminhoes)) {
+      const idx = db.caminhoes.findIndex((d) => String(d.id) === String(row.id));
+      const localRow = { ...full, ...row };
+      if (idx >= 0) db.caminhoes[idx] = localRow;
+      else db.caminhoes.push(localRow);
+      setDB(db);
+    }
+    return row;
   }
   const db = getDB();
   const id = db.seq.caminhoes++;
-  const row = { id, ...payload };
+  const row = { id, ...full };
   db.caminhoes.push(row);
   setDB(db);
-  enqueue({ table: "caminhoes", op: "insert", payload, localId: id });
+  enqueue({ table: "caminhoes", op: "insert", payload: full, localId: id });
   return row;
 }
 
 export async function updateCaminhao(id, data) {
   await initLoad();
+  const { base, full } = buildCaminhaoPayload(data);
   if (API_URL) {
-    const r = await api(`/api/caminhoes/${id}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        plate: data.plate || null,
-        model: data.model || null,
-        year: data.year != null ? Number(data.year) : null,
-        chassis: data.chassis || null,
-        km_current: data.km_current != null ? Number(data.km_current) : null,
-        fleet: data.fleet || null,
-        category: data.category || null,
-        status: data.status || "Ativo"
-      })
-    });
+    const r = await api(`/api/caminhoes/${id}`, { method: "PUT", body: JSON.stringify(full) });
     return await r.json();
   }
-  const { supabase: sb } = await import("./supabaseClient.js");
-  const payload = {
-    plate: data.plate || null,
-    model: data.model || null,
-    year: data.year != null ? Number(data.year) : null,
-    chassis: data.chassis || null,
-    km_current: data.km_current != null ? Number(data.km_current) : null,
-    fleet: data.fleet || null,
-    category: data.category || null,
-    status: data.status || "Ativo"
-  };
   if (sb && isOnline()) {
-    const { data: row } = await sb.from("caminhoes").update(payload).eq("id", id).select().single();
+    let row = null;
+    const up1 = await sb.from("caminhoes").update(full).eq("id", id).select().single();
+    if (up1.error || !up1.data) {
+      const up2 = await sb.from("caminhoes").update(base).eq("id", id).select().single();
+      if (up2.error) throw up2.error;
+      row = up2.data ? { ...full, ...up2.data } : null;
+    } else {
+      row = up1.data;
+    }
     const db = getDB();
-    if (db && Array.isArray(db.caminhoes)) {
-        const i = db.caminhoes.findIndex((d) => d.id == id);
-        const localRow = { ...row, chassis: payload.chassis || row.chassis, plate: payload.plate || row.plate, fleet: payload.fleet || row.fleet, category: payload.category || row.category };
-        if (i >= 0) db.caminhoes[i] = localRow;
-        else db.caminhoes.push(localRow);
-        setDB(db);
+    if (row && db && Array.isArray(db.caminhoes)) {
+      const i = db.caminhoes.findIndex((d) => String(d.id) === String(id));
+      const localRow = { ...full, ...row };
+      if (i >= 0) db.caminhoes[i] = localRow;
+      else db.caminhoes.push(localRow);
+      setDB(db);
     }
     return row;
   }
   const db = getDB();
-  const i = db.caminhoes.findIndex((d) => d.id == id);
-  if (i >= 0) db.caminhoes[i] = { id: Number(id), ...payload };
-  else db.caminhoes.push({ id: Number(id), ...payload });
+  const i = db.caminhoes.findIndex((d) => String(d.id) === String(id));
+  if (i >= 0) db.caminhoes[i] = { id: Number(id), ...full };
+  else db.caminhoes.push({ id: Number(id), ...full });
   setDB(db);
-  enqueue({ table: "caminhoes", op: "update", payload, localId: Number(id) });
+  enqueue({ table: "caminhoes", op: "update", payload: full, localId: Number(id) });
   return db.caminhoes[i >= 0 ? i : db.caminhoes.length - 1];
 }
 
@@ -880,7 +1013,7 @@ export async function deleteCaminhao(id) {
 
 export async function getPranchas(opts = {}) { 
   await initLoad(); 
-  const { page, pageSize } = opts;
+  const { page, pageSize, search } = opts;
   let rows = [];
   if (API_URL) { 
     try {
@@ -892,16 +1025,15 @@ export async function getPranchas(opts = {}) {
       rows = [];
     }
   } else {
-    // const { supabase: sb } = await import("./supabaseClient.js"); 
     if (sb && isOnline()) { 
       const { data } = await sb.from("pranchas").select("*").order("id", { ascending: false }); 
       rows = Array.isArray(data) ? data : []; 
       const db = getDB(); 
       if (db && Array.isArray(db.pranchas)) {
         const mergedRows = rows.map(r => {
-          const local = db.pranchas.find(p => p.id == r.id);
+          const local = db.pranchas.find(p => String(p.id) === String(r.id));
           if (local) {
-            return { ...r, plate: local.plate || r.plate, chassis: local.chassis || r.chassis, fleet: local.fleet || r.fleet, conjunto: local.conjunto || r.conjunto, is_set: local.is_set || r.is_set, asset_number2: local.asset_number2 || r.asset_number2, plate2: local.plate2 || r.plate2, chassis2: local.chassis2 || r.chassis2 };
+            return { ...r, plate: r.plate || local.plate, chassis: r.chassis || local.chassis, fleet: r.fleet || local.fleet, conjunto: r.conjunto || local.conjunto, is_set: r.is_set ?? local.is_set, asset_number2: r.asset_number2 || local.asset_number2, plate2: r.plate2 || local.plate2, chassis2: r.chassis2 || local.chassis2 };
           }
           return r;
         });
@@ -913,6 +1045,19 @@ export async function getPranchas(opts = {}) {
       const db = getDB();
       rows = (db && Array.isArray(db.pranchas)) ? db.pranchas.slice().reverse() : []; 
     }
+  }
+
+  if (search) {
+    const s = search.toLowerCase();
+    rows = rows.filter(
+      (r) =>
+        (r.asset_number || "").toLowerCase().includes(s) ||
+        (r.asset_number2 || "").toLowerCase().includes(s) ||
+        (r.plate || "").toLowerCase().includes(s) ||
+        (r.plate2 || "").toLowerCase().includes(s) ||
+        (r.type || "").toLowerCase().includes(s) ||
+        (r.conjunto || "").toLowerCase().includes(s)
+    );
   }
 
   if (page && pageSize) {
@@ -1088,16 +1233,16 @@ export async function getViagemByPrancha(id, opts = {}) { return getViagens({ ..
 
 export async function dashboard(opts = {}) {
   await initLoad();
-  // const { supabase: sb } = await import("./supabaseClient.js");
   const now = new Date();
   const year = Number(opts.year || now.getFullYear());
   const monthNum = Number(opts.month || (now.getMonth() + 1));
   const month = String(Math.min(12, Math.max(1, monthNum))).padStart(2, "0");
   const start = String(opts.startDate || `${year}-${month}-01`);
-  const endDate0 = opts.endDate ? (() => { const [y2, m2, d2] = String(opts.endDate).split("-").map(Number); return new Date(y2, (m2 - 1), d2); })() : new Date(year, (Number(month) - 1) + 1, 0);
+  const endDate0 = opts.endDate
+    ? (() => { const [y2, m2, d2] = String(opts.endDate).split("-").map(Number); return new Date(y2, (m2 - 1), d2); })()
+    : new Date(year, (Number(month) - 1) + 1, 0);
   const end = String(opts.endDate || `${year}-${month}-${String(endDate0.getDate()).padStart(2, "0")}`);
 
-  // Previous month calculation
   const prevDate = new Date(year, monthNum - 2, 1);
   const prevYear = prevDate.getFullYear();
   const prevMonth = String(prevDate.getMonth() + 1).padStart(2, "0");
@@ -1110,17 +1255,32 @@ export async function dashboard(opts = {}) {
   let caminhoes = [];
   let pranchas = [];
   let custos = [];
-  if (sb && isOnline()) {
-    const { data: v } = await sb.from("viagens").select("*").range(0, 19999);
-    const { data: d } = await sb.from("motoristas").select("*");
-    const { data: t } = await sb.from("caminhoes").select("*");
-    const { data: p } = await sb.from("pranchas").select("*");
-    viagens = Array.isArray(v) ? v : [];
-    motoristas = Array.isArray(d) ? d : [];
-    caminhoes = Array.isArray(t) ? t : [];
-    pranchas = Array.isArray(p) ? p : [];
+  if (API_URL) {
+    const [rv, rd, rt, rp] = await Promise.all([
+      api("/api/viagens").then((r) => r.json()).catch(() => []),
+      api("/api/motoristas").then((r) => r.json()).catch(() => []),
+      api("/api/caminhoes").then((r) => r.json()).catch(() => []),
+      api("/api/pranchas").then((r) => r.json()).catch(() => []),
+    ]);
+    viagens = Array.isArray(rv) ? rv : [];
+    motoristas = Array.isArray(rd) ? rd : [];
+    caminhoes = Array.isArray(rt) ? rt : [];
+    pranchas = Array.isArray(rp) ? rp : [];
     const dbLocal = getDB();
-    custos = Array.isArray(dbLocal.custos) ? dbLocal.custos : [];
+    custos = Array.isArray(dbLocal?.custos) ? dbLocal.custos : [];
+  } else if (sb && isOnline()) {
+    const [rv, rd, rt, rp] = await Promise.all([
+      sb.from("viagens").select("*").range(0, 19999),
+      sb.from("motoristas").select("*"),
+      sb.from("caminhoes").select("*"),
+      sb.from("pranchas").select("*"),
+    ]);
+    viagens = Array.isArray(rv.data) ? rv.data : [];
+    motoristas = Array.isArray(rd.data) ? rd.data : [];
+    caminhoes = Array.isArray(rt.data) ? rt.data : [];
+    pranchas = Array.isArray(rp.data) ? rp.data : [];
+    const dbLocal = getDB();
+    custos = Array.isArray(dbLocal?.custos) ? dbLocal.custos : [];
   } else {
     const db = getDB();
     viagens = db.viagens;
@@ -1129,33 +1289,37 @@ export async function dashboard(opts = {}) {
     pranchas = db.pranchas;
     custos = db.custos;
   }
-  
+
   if (opts.location) {
-    viagens = viagens.filter(t => t.location === opts.location);
+    viagens = viagens.filter((t) => t.location === opts.location);
   }
 
-  // Pending Trips & Truck Status
-  const pendingTrips = viagens.filter(t => t.status !== "Finalizado").length;
-  const busyTruckIds = new Set(viagens.filter(t => t.status !== "Finalizado" && t.truck_id).map(t => String(t.truck_id)));
-  const trucksInTrip = caminhoes.filter(c => busyTruckIds.has(String(c.id))).length;
-  const trucksAvailable = caminhoes.length - trucksInTrip;
+  const pendingTrips = viagens.filter((t) => t.status !== "Finalizado").length;
+  const busyTruckIds = new Set(viagens.filter((t) => t.status === "Em Andamento" && t.truck_id).map((t) => String(t.truck_id)));
+  const activeTrucks = caminhoes.filter((c) => c.status !== "Manutenção");
+  const trucksInTrip = activeTrucks.filter((c) => busyTruckIds.has(String(c.id))).length;
+  const trucksAvailable = Math.max(0, activeTrucks.length - trucksInTrip);
 
-  // Current Month Stats
   const monthTrips = viagens.filter((t) => t.date >= start && t.date <= end);
   const totalTrips = monthTrips.length;
   const totalKm = monthTrips.reduce((a, t) => a + computeKm(t.km_start, t.km_end), 0);
   const totalMinutes = monthTrips.reduce((a, t) => a + computeMinutes(t.date, t.start_time, t.end_time, t.end_date), 0);
   const totalHoursVal = totalMinutes / 60;
   const totalHours = `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
-  
-  const calcCost = (t) => Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) + Number(t.other_costs || 0) + Number(t.maintenance_cost || 0) + Number(t.driver_daily || 0);
-  const totalCostsMonth = monthTrips.reduce((a, t) => a + calcCost(t), 0);
 
-  // Previous Month Stats for Trends
+  const totalCostsMonth = monthTrips.reduce((a, t) => a + computeTotalCost(t), 0);
+  const costsBreakdown = {
+    fuel: monthTrips.reduce((a, t) => a + Number(t.fuel_liters || 0) * Number(t.fuel_price || 0), 0),
+    tolls: monthTrips.reduce((a, t) => a + Number(t.tolls || 0), 0),
+    maintenance: monthTrips.reduce((a, t) => a + Number(t.maintenance_cost || 0), 0),
+    driver: monthTrips.reduce((a, t) => a + Number(t.driver_daily || 0), 0),
+    other: monthTrips.reduce((a, t) => a + Number(t.other_costs || 0), 0),
+  };
+
   const prevTrips = viagens.filter((t) => t.date >= prevStart && t.date <= prevEnd);
   const prevTotalTrips = prevTrips.length;
   const prevTotalKm = prevTrips.reduce((a, t) => a + computeKm(t.km_start, t.km_end), 0);
-  const prevTotalCosts = prevTrips.reduce((a, t) => a + calcCost(t), 0);
+  const prevTotalCosts = prevTrips.reduce((a, t) => a + computeTotalCost(t), 0);
 
   const calcTrend = (curr, prev) => {
     if (prev === 0) return curr > 0 ? 100 : 0;
@@ -1164,17 +1328,23 @@ export async function dashboard(opts = {}) {
   const trends = {
     trips: calcTrend(totalTrips, prevTotalTrips),
     km: calcTrend(totalKm, prevTotalKm),
-    costs: calcTrend(totalCostsMonth, prevTotalCosts)
+    costs: calcTrend(totalCostsMonth, prevTotalCosts),
   };
 
   const driverCounts = {};
   const destinationCounts = {};
-  monthTrips.forEach((t) => { driverCounts[t.driver_id] = (driverCounts[t.driver_id] || 0) + 1; if (t.destination) destinationCounts[t.destination] = (destinationCounts[t.destination] || 0) + 1; });
+  monthTrips.forEach((t) => {
+    driverCounts[t.driver_id] = (driverCounts[t.driver_id] || 0) + 1;
+    if (t.destination) destinationCounts[t.destination] = (destinationCounts[t.destination] || 0) + 1;
+  });
   const topDriverId = Object.keys(driverCounts).sort((a, b) => driverCounts[b] - driverCounts[a])[0] || null;
-  const topDriver = topDriverId ? motoristas.find((d) => d.id === Number(topDriverId))?.name || null : null;
+  const topDriver = topDriverId ? motoristas.find((d) => String(d.id) === String(topDriverId))?.name || null : null;
   const topDestination = Object.keys(destinationCounts).sort((a, b) => destinationCounts[b] - destinationCounts[a])[0] || null;
+
+  const monthNames = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
   const kmByMonth = [];
   const hoursByMonth = [];
+  const costsByMonth = [];
   for (let i = 0; i < 12; i++) {
     const d = new Date(year, i, 1);
     const y2 = d.getFullYear();
@@ -1185,68 +1355,123 @@ export async function dashboard(opts = {}) {
     const rows = viagens.filter((t) => t.date >= s && t.date <= e);
     const km = rows.reduce((a, t) => a + computeKm(t.km_start, t.km_end), 0);
     const hrs = rows.reduce((a, t) => a + computeHours(t.date, t.start_time, t.end_time, t.end_date), 0);
-    kmByMonth.push({ month: m2, km });
-    hoursByMonth.push({ month: m2, hours: hrs });
+    const total = rows.reduce((a, t) => a + computeTotalCost(t), 0);
+    kmByMonth.push({ month: monthNames[i], km });
+    hoursByMonth.push({ month: monthNames[i], hours: Math.round(hrs * 10) / 10 });
+    costsByMonth.push({ month: monthNames[i], total: Math.round(total * 100) / 100 });
   }
-  const tripsByDriver = motoristas.map((d) => ({ name: d.name, value: monthTrips.filter((t) => t.driver_id === d.id).length }));
-  
+
+  const tripsByDriver = motoristas
+    .map((d) => ({ name: d.name, value: monthTrips.filter((t) => String(t.driver_id) === String(d.id)).length }))
+    .filter((d) => d.value > 0)
+    .sort((a, b) => b.value - a.value);
+
   const totalCompleted = monthTrips.filter((t) => t.status === "Finalizado").length;
   const totalDrivers = motoristas.length;
   const totalTrucks = caminhoes.length;
   const totalPranchas = pranchas.length;
   const totalCustos = custos.length;
-  
-  const categories = ["Máquinas Agrícolas","Máquinas de Construção","Equipamentos Industriais","Veículos Pesados","Veículos Leves"];
-  const costsByCategory = categories.map((name) => ({ 
-    name, 
-    value: monthTrips
-      .filter((t) => (t.service_type || "").toLowerCase() === name.toLowerCase())
-      .reduce((a, t) => a + calcCost(t), 0) 
+
+  const categories = ["Máquinas Agrícolas", "Máquinas de Construção", "Equipamentos Industriais", "Veículos Pesados", "Veículos Leves"];
+  const costsByCategory = categories.map((name) => ({
+    name,
+    value: Math.round(
+      monthTrips
+        .filter((t) => (t.service_type || "").toLowerCase() === name.toLowerCase())
+        .reduce((a, t) => a + computeTotalCost(t), 0) * 100
+    ) / 100,
   }));
-  
-  const costsByMonth = [];
-  for (let i = 0; i < 12; i++) {
-    const d = new Date(year, i, 1);
-    const y2 = d.getFullYear();
-    const m2 = String(i + 1).padStart(2, "0");
-    const s = `${y2}-${m2}-01`;
-    const eDate = new Date(y2, i + 1, 0);
-    const e = `${y2}-${m2}-${String(eDate.getDate()).padStart(2, "0")}`;
-    const rows = viagens.filter((t) => t.date >= s && t.date <= e);
-    const total = rows.reduce((a, t) => a + calcCost(t), 0);
-    costsByMonth.push({ month: m2, total });
-  }
 
-  const costPerKm = totalKm > 0 ? (totalCostsMonth / totalKm) : 0;
-  const potentialHours = totalTrucks * 220; // Standard 220h/month
-  const idlePercentage = potentialHours > 0 ? Math.max(0, 100 - ((totalHoursVal / potentialHours) * 100)) : 0;
+  const costPerKm = totalKm > 0 ? totalCostsMonth / totalKm : 0;
+  const potentialHours = totalTrucks * 220;
+  const idlePercentage = potentialHours > 0 ? Math.max(0, 100 - (totalHoursVal / potentialHours) * 100) : 0;
 
-  return { totalTrips, totalKm, totalHours, totalCompleted, topDriver, topDestination, kmByMonth, hoursByMonth, tripsByDriver, totalCostsMonth, totalDrivers, totalTrucks, totalPranchas, totalCustos, costsByCategory, costsByMonth, pendingTrips, trucksAvailable, trucksInTrip, trends, costPerKm, idlePercentage };
+  return {
+    totalTrips,
+    totalKm,
+    totalHours,
+    totalCompleted,
+    topDriver,
+    topDestination,
+    kmByMonth,
+    hoursByMonth,
+    tripsByDriver,
+    totalCostsMonth,
+    costsBreakdown,
+    totalDrivers,
+    totalTrucks,
+    totalPranchas,
+    totalCustos,
+    costsByCategory,
+    costsByMonth,
+    pendingTrips,
+    trucksAvailable,
+    trucksInTrip,
+    trends,
+    costPerKm,
+    idlePercentage,
+  };
 }
 
 export async function exportCsv(filters = {}) {
-  const res = await getViagens(filters);
-  const rows = res.data;
-  const header = ["id","data","motorista_id","caminhao_id","prancha_id","destino","tipo_servico","descricao","hora_saida","hora_retorno","km_inicial","km_final","status","km_rodado","horas_trabalhadas","combustivel_l","valor_combustivel","manutencao","diaria_motorista","outros_custos","custo_total"];
-  const lines = rows.map((t) => [t.id,t.date,t.driver_id,t.truck_id ?? "",t.prancha_id ?? "",t.destination || "",t.service_type || "",t.description || "",t.start_time || "",t.end_time || "",t.km_start ?? "",t.km_end ?? "",t.status,t.km_rodado,t.horas,t.fuel_liters ?? 0,t.fuel_price ?? 0,t.maintenance_cost ?? 0,t.driver_daily ?? 0,t.other_costs ?? 0,t.total_cost ?? 0]);
-  const csv = [header.join(","), ...lines.map((l) => l.join(","))].join("\n");
-  return new Blob([csv], { type: "text/csv" });
+  const [res, drivers, trucks, pranchas] = await Promise.all([
+    getViagens({ ...filters, page: 1, pageSize: 20000 }),
+    getMotoristas(),
+    getCaminhoes(),
+    getPranchas(),
+  ]);
+  const rows = res.data || [];
+  const esc = (v) => {
+    const s = String(v ?? "");
+    return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const header = [
+    "ID", "Data", "Data Retorno", "Motorista", "Caminhão", "Prancha", "Unidade", "Origem", "Destino",
+    "Tipo de Serviço", "Solicitante", "Descrição", "Hora Saída", "Hora Retorno", "KM Inicial", "KM Final",
+    "Status", "KM Rodado", "Horas", "Combustível (L)", "Preço Combustível", "Pedágios", "Manutenção",
+    "Diária Motorista", "Outros Custos", "Custo Total",
+  ];
+  const lines = rows.map((t) => {
+    const drv = drivers.find((d) => String(d.id) === String(t.driver_id))?.name || t.driver_id || "";
+    const trk = trucks.find((x) => String(x.id) === String(t.truck_id));
+    const trkLabel = trk ? (trk.fleet || trk.plate || trk.id) : (t.truck_id ?? "");
+    const pr = pranchas.find((p) => String(p.id) === String(t.prancha_id));
+    const prLabel = pr ? (pr.asset_number || pr.plate || pr.id) : (t.prancha_id ?? "");
+    return [
+      t.id, t.date, t.end_date || "", drv, trkLabel, prLabel, t.location || "", t.origin || "", t.destination || "",
+      t.service_type || "", t.requester || "", t.description || "", t.start_time || "", t.end_time || "",
+      t.km_start ?? "", t.km_end ?? "", t.status || "", t.km_rodado ?? 0, t.horas ?? 0,
+      t.fuel_liters ?? 0, t.fuel_price ?? 0, t.tolls ?? 0, t.maintenance_cost ?? 0, t.driver_daily ?? 0,
+      t.other_costs ?? 0, (t.total_cost ?? computeTotalCost(t)).toFixed(2),
+    ].map(esc).join(",");
+  });
+  const csv = "\uFEFF" + [header.map(esc).join(","), ...lines].join("\n");
+  return new Blob([csv], { type: "text/csv;charset=utf-8;" });
 }
 
 export async function exportPdf(filters = {}) {
-  const res = await getViagens(filters);
-  const rows = res.data.slice().sort((a,b)=> (a.date> b.date ? 1 : -1));
+  const [res, drivers, trucks] = await Promise.all([
+    getViagens({ ...filters, page: 1, pageSize: 20000 }),
+    getMotoristas(),
+    getCaminhoes(),
+  ]);
+  const rows = (res.data || []).slice().sort((a, b) => (a.date > b.date ? 1 : -1));
   const { jsPDF } = await import("jspdf");
-  const doc = new jsPDF();
+  const doc = new jsPDF({ orientation: "landscape" });
   doc.setFontSize(16);
-  doc.text("Relatório de Viagens", 105, 15, { align: "center" });
-  doc.setFontSize(10);
-  let y = 25;
+  doc.text("Relatório de Viagens", 148, 14, { align: "center" });
+  doc.setFontSize(9);
+  doc.text(`Gerado em ${new Date().toLocaleString("pt-BR")} • Total: ${rows.length} viagem(ns)`, 148, 21, { align: "center" });
+  let y = 30;
   rows.forEach((t) => {
-    const line = `Data: ${t.date} | Motorista: ${t.driver_id} | Destino: ${t.destination || ""} | Tipo: ${t.service_type || ""} | Status: ${t.status} | KM: ${t.km_rodado} | Horas: ${t.horas}`;
-    doc.text(line, 10, y);
+    const drv = drivers.find((d) => String(d.id) === String(t.driver_id))?.name || t.driver_id || "-";
+    const trk = trucks.find((x) => String(x.id) === String(t.truck_id));
+    const trkLabel = trk ? (trk.fleet || trk.plate || trk.id) : "-";
+    const cost = (t.total_cost ?? computeTotalCost(t)).toFixed(2);
+    const line = `#${t.id} | ${t.date} | Mot: ${drv} | Cam: ${trkLabel} | Dest: ${(t.destination || "-").slice(0, 32)} | ${t.status} | ${t.km_rodado || 0} km | R$ ${cost}`;
+    doc.text(line, 12, y);
     y += 6;
-    if (y > 280) { doc.addPage(); y = 15; }
+    if (y > 195) { doc.addPage(); y = 16; }
   });
   return doc.output("blob");
 }
@@ -1457,12 +1682,19 @@ export async function approveCusto(id, usuario) {
   return item;
 }
 
+const resolveDocUrl = (url) => {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url) || url.startsWith("data:")) return url;
+  if (API_URL && url.startsWith("/")) return `${API_URL.replace(/\/$/, "")}${url}`;
+  return url;
+};
+
 export async function getDocumentosByCaminhao(truckId) {
   await initLoad();
   if (API_URL) {
     const r = await api(`/api/caminhoes/${truckId}/documentos`);
     const j = await r.json();
-    return Array.isArray(j) ? j : [];
+    return Array.isArray(j) ? j.map((d) => ({ ...d, url: resolveDocUrl(d.url) })) : [];
   }
   const db = getDB();
   return db.documents
@@ -1483,7 +1715,7 @@ export async function uploadTruckDocument(truckId, file, type = "documento", exp
     if (expiryDate) fd.append("expiry_date", String(expiryDate));
     const r = await fetch(`${API_URL}/api/documentos/upload`, { method: "POST", body: fd, headers: { "x-client-id": getClientId() } });
     const j = await r.json();
-    return j;
+    return j ? { ...j, url: resolveDocUrl(j.url) } : j;
   }
   const db = getDB();
   const reader = await new Promise((resolve, reject) => {

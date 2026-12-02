@@ -50,14 +50,13 @@ CREATE TABLE IF NOT EXISTS motoristas (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
   cpf TEXT,
+  cnh_number TEXT,
   cnh_category TEXT,
+  salary_base REAL DEFAULT 0,
+  charges_percent REAL DEFAULT 0,
+  daily_cost REAL DEFAULT 0,
   status TEXT DEFAULT 'Ativo'
 );
-/* Migration to ensure cnh_number exists */
-try {
-  await pool.query("ALTER TABLE motoristas ADD COLUMN IF NOT EXISTS cnh_number TEXT");
-} catch (e) { console.error("Migration warning:", e.message); }
-
 CREATE TABLE IF NOT EXISTS caminhoes (
   id SERIAL PRIMARY KEY,
   plate TEXT,
@@ -66,6 +65,15 @@ CREATE TABLE IF NOT EXISTS caminhoes (
   chassis TEXT,
   km_current INTEGER,
   fleet TEXT,
+  category TEXT,
+  vehicle_value REAL DEFAULT 0,
+  residual_value REAL DEFAULT 0,
+  useful_life_km INTEGER DEFAULT 1000000,
+  avg_consumption REAL DEFAULT 2.5,
+  annual_maintenance REAL DEFAULT 0,
+  annual_insurance REAL DEFAULT 0,
+  annual_taxes REAL DEFAULT 0,
+  annual_km INTEGER DEFAULT 120000,
   status TEXT DEFAULT 'Ativo'
 );
 CREATE TABLE IF NOT EXISTS pranchas (
@@ -76,32 +84,46 @@ CREATE TABLE IF NOT EXISTS pranchas (
   year INTEGER,
   plate TEXT,
   chassis TEXT,
+  fleet TEXT,
+  conjunto TEXT,
+  is_set BOOLEAN DEFAULT FALSE,
+  asset_number2 TEXT,
+  plate2 TEXT,
+  chassis2 TEXT,
   status TEXT DEFAULT 'Ativo'
 );
-/* Migration to ensure pranchas columns exist */
-try {
-  await pool.query("ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS plate TEXT");
-  await pool.query("ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS chassis TEXT");
-} catch (e) { console.error("Migration warning (pranchas):", e.message); }
-
 CREATE TABLE IF NOT EXISTS viagens (
   id SERIAL PRIMARY KEY,
   date TEXT NOT NULL,
+  end_date TEXT,
   driver_id INTEGER NOT NULL,
   truck_id INTEGER,
   prancha_id INTEGER,
+  origin TEXT,
   destination TEXT,
+  location TEXT,
   service_type TEXT,
+  cargo_qty TEXT,
+  trip_type TEXT DEFAULT 'one_way',
   description TEXT,
   start_time TEXT,
   end_time TEXT,
-  km_start INTEGER,
-  km_end INTEGER,
-  fuel_liters REAL,
-  fuel_price REAL,
-  other_costs REAL,
-  maintenance_cost REAL,
-  driver_daily REAL,
+  km_start REAL,
+  km_end REAL,
+  fuel_liters REAL DEFAULT 0,
+  fuel_price REAL DEFAULT 0,
+  tolls REAL DEFAULT 0,
+  other_costs REAL DEFAULT 0,
+  maintenance_cost REAL DEFAULT 0,
+  driver_daily REAL DEFAULT 0,
+  freight_value REAL DEFAULT 0,
+  planned_km REAL DEFAULT 0,
+  planned_duration TEXT,
+  planned_fuel_liters REAL DEFAULT 0,
+  planned_toll_cost REAL DEFAULT 0,
+  planned_driver_cost REAL DEFAULT 0,
+  planned_maintenance REAL DEFAULT 0,
+  planned_total_cost REAL DEFAULT 0,
   requester TEXT,
   status TEXT
 );
@@ -125,22 +147,76 @@ CREATE TABLE IF NOT EXISTS truck_documents (
   expiry_date TEXT
 );
 `);
+
+  // Safe idempotent column migrations for existing databases
+  const migrations = [
+    "ALTER TABLE motoristas ADD COLUMN IF NOT EXISTS cnh_number TEXT",
+    "ALTER TABLE motoristas ADD COLUMN IF NOT EXISTS salary_base REAL DEFAULT 0",
+    "ALTER TABLE motoristas ADD COLUMN IF NOT EXISTS charges_percent REAL DEFAULT 0",
+    "ALTER TABLE motoristas ADD COLUMN IF NOT EXISTS daily_cost REAL DEFAULT 0",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS category TEXT",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS vehicle_value REAL DEFAULT 0",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS residual_value REAL DEFAULT 0",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS useful_life_km INTEGER DEFAULT 1000000",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS avg_consumption REAL DEFAULT 2.5",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS annual_maintenance REAL DEFAULT 0",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS annual_insurance REAL DEFAULT 0",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS annual_taxes REAL DEFAULT 0",
+    "ALTER TABLE caminhoes ADD COLUMN IF NOT EXISTS annual_km INTEGER DEFAULT 120000",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS plate TEXT",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS chassis TEXT",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS fleet TEXT",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS conjunto TEXT",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS is_set BOOLEAN DEFAULT FALSE",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS asset_number2 TEXT",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS plate2 TEXT",
+    "ALTER TABLE pranchas ADD COLUMN IF NOT EXISTS chassis2 TEXT",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS end_date TEXT",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS origin TEXT",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS location TEXT",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS cargo_qty TEXT",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS trip_type TEXT DEFAULT 'one_way'",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS tolls REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS freight_value REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_km REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_duration TEXT",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_fuel_liters REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_toll_cost REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_driver_cost REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_maintenance REAL DEFAULT 0",
+    "ALTER TABLE viagens ADD COLUMN IF NOT EXISTS planned_total_cost REAL DEFAULT 0"
+  ];
+  for (const sql of migrations) {
+    try { await pool.query(sql); } catch (e) { console.error("Migration warning:", e.message); }
+  }
 } catch (e) {
   console.error("FATAL: Failed to initialize database schema", e);
   // Don't crash immediately, but subsequent queries will fail
 }
 
 const computeKm = (a, b) => (a == null || b == null ? 0 : Math.max(0, Number(b) - Number(a)));
-const computeHours = (date, s, e) => {
+const computeHours = (date, s, e, endDate) => {
   if (!date || !s || !e) return 0;
-  const [sh, sm] = String(s).split(":").map((x) => Number(x) || 0);
-  const [eh, em] = String(e).split(":").map((x) => Number(x) || 0);
-  const startMin = sh * 60 + sm;
-  const endMin = eh * 60 + em;
-  const diffMin = endMin >= startMin ? (endMin - startMin) : (endMin + 24 * 60 - startMin);
+  const parseDt = (dStr, tStr) => {
+    const [y, m, d] = String(dStr).split("-").map(Number);
+    const [h, min] = String(tStr).split(":").map(Number);
+    if (!y || !m || !d) return null;
+    return new Date(y, m - 1, d, h || 0, min || 0);
+  };
+  const start = parseDt(date, s);
+  const end = parseDt(endDate || date, e);
+  if (!start || !end) return 0;
+  if ((!endDate || endDate === date) && end < start) end.setDate(end.getDate() + 1);
+  const diffMin = Math.max(0, Math.round((end - start) / 60000));
   return Math.round((diffMin / 60) * 100) / 100;
 };
-const computeStatus = (end_time, km_end) => (!end_time || end_time === "" || km_end == null || km_end === "" ? "Em andamento" : "Finalizada");
+const computeStatus = (end_time, km_end) => (!end_time || end_time === "" || km_end == null || km_end === "" ? "Em Andamento" : "Finalizado");
+const computeTotalCost = (t) =>
+  Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) +
+  Number(t.tolls || 0) +
+  Number(t.other_costs || 0) +
+  Number(t.maintenance_cost || 0) +
+  Number(t.driver_daily || 0);
 
 app.post("/api/usuarios/register", async (req, res) => {
   const { username, password, role = "user" } = req.body || {};
@@ -155,150 +231,263 @@ app.post("/api/usuarios/register", async (req, res) => {
 });
 
 app.post("/api/login", async (req, res) => {
-  const { username, password } = req.body || {};
-  if (!username || !password) return res.status(400).json({ error: "Credenciais inválidas" });
-  const r = await pool.query("SELECT * FROM usuarios WHERE username = $1", [username]);
-  const user = r.rows[0];
-  if (!user) return res.status(401).json({ error: "Credenciais inválidas" });
-  const ok = bcrypt.compareSync(String(password), user.password_hash);
-  if (!ok) return res.status(401).json({ error: "Credenciais inválidas" });
   try {
-    const ua = String(req.headers["user-agent"] || "").toLowerCase();
-    const device = /mobi|android|iphone|ipad|ipod/.test(ua) ? "mobile" : "desktop";
-    const ip = req.headers["x-forwarded-for"]?.toString().split(",")[0] || req.socket?.remoteAddress || null;
-    const clientId = req.headers["x-client-id"] || null;
-    await pool.query("INSERT INTO login_logs (user_id, email, device, ip, client_id) VALUES ($1,$2,$3,$4,$5)", [String(user.id), String(user.username), device, ip, clientId ? String(clientId) : null]);
-  } catch {}
-  res.json({ token: "local-token", user: { id: user.id, username: user.username, role: user.role || "user" } });
+    const { username, password } = req.body || {};
+    if (!username || !password) return res.status(400).json({ error: "Credenciais inválidas" });
+    const r = await pool.query("SELECT * FROM usuarios WHERE username = $1", [username]);
+    const user = r.rows[0];
+    if (!user) return res.status(401).json({ error: "Credenciais inválidas" });
+    const ok = bcrypt.compareSync(String(password), user.password_hash);
+    if (!ok) return res.status(401).json({ error: "Credenciais inválidas" });
+    try {
+      const ua = String(req.headers["user-agent"] || "").toLowerCase();
+      const device = /mobi|android|iphone|ipad|ipod/.test(ua) ? "mobile" : "desktop";
+      const ip = req.headers["x-forwarded-for"]?.toString().split(",")[0] || req.socket?.remoteAddress || null;
+      const clientId = req.headers["x-client-id"] || null;
+      await pool.query("INSERT INTO login_logs (user_id, email, device, ip, client_id) VALUES ($1,$2,$3,$4,$5)", [String(user.id), String(user.username), device, ip, clientId ? String(clientId) : null]);
+    } catch {}
+    res.json({ token: "local-token", user: { id: user.id, username: user.username, role: user.role || "user" } });
+  } catch (e) {
+    console.error("Login error", e);
+    res.status(500).json({ error: "Erro ao autenticar" });
+  }
 });
 
 app.get("/api/motoristas", async (req, res) => {
-  const r = await pool.query("SELECT * FROM motoristas ORDER BY id DESC");
-  res.json(r.rows);
+  try {
+    const r = await pool.query("SELECT * FROM motoristas ORDER BY id DESC");
+    res.json(r.rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post("/api/motoristas", async (req, res) => {
-  const { name, cpf = null, cnh_number = null, cnh_category = null, status = "Ativo" } = req.body || {};
-  if (!name) return res.status(400).json({ error: "Nome é obrigatório" });
-  const r = await pool.query("INSERT INTO motoristas (name, cpf, cnh_number, cnh_category, status) VALUES ($1, $2, $3, $4, $5) RETURNING *", [name, cpf, cnh_number, cnh_category, status]);
-  res.json(r.rows[0]);
+  try {
+    const { name, cpf = null, cnh_number = null, cnh_category = null, salary_base = 0, charges_percent = 0, daily_cost = 0, status = "Ativo" } = req.body || {};
+    if (!name) return res.status(400).json({ error: "Nome é obrigatório" });
+    const r = await pool.query(
+      "INSERT INTO motoristas (name, cpf, cnh_number, cnh_category, salary_base, charges_percent, daily_cost, status) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+      [name, cpf, cnh_number, cnh_category, Number(salary_base || 0), Number(charges_percent || 0), Number(daily_cost || 0), status]
+    );
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.put("/api/motoristas/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  const { name, cpf = null, cnh_number = null, cnh_category = null, status = "Ativo" } = req.body || {};
-  const r = await pool.query("UPDATE motoristas SET name=$1, cpf=$2, cnh_number=$3, cnh_category=$4, status=$5 WHERE id=$6 RETURNING *", [name, cpf, cnh_number, cnh_category, status, id]);
-  res.json(r.rows[0]);
+  try {
+    const id = Number(req.params.id);
+    const { name, cpf = null, cnh_number = null, cnh_category = null, salary_base = 0, charges_percent = 0, daily_cost = 0, status = "Ativo" } = req.body || {};
+    const r = await pool.query(
+      "UPDATE motoristas SET name=$1, cpf=$2, cnh_number=$3, cnh_category=$4, salary_base=$5, charges_percent=$6, daily_cost=$7, status=$8 WHERE id=$9 RETURNING *",
+      [name, cpf, cnh_number, cnh_category, Number(salary_base || 0), Number(charges_percent || 0), Number(daily_cost || 0), status, id]
+    );
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.delete("/api/motoristas/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  await pool.query("DELETE FROM motoristas WHERE id=$1", [id]);
-  res.json({ ok: true });
+  try {
+    const id = Number(req.params.id);
+    await pool.query("DELETE FROM motoristas WHERE id=$1", [id]);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // Caminhões
 app.get("/api/caminhoes", async (req, res) => {
-  const r = await pool.query("SELECT * FROM caminhoes ORDER BY id DESC");
-  res.json(r.rows);
+  try {
+    const r = await pool.query("SELECT * FROM caminhoes ORDER BY id DESC");
+    res.json(r.rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post("/api/caminhoes", async (req, res) => {
-  const { plate = null, model = null, year = null, chassis = null, km_current = null, fleet = null, status = "Ativo" } = req.body || {};
-  const r = await pool.query("INSERT INTO caminhoes (plate, model, year, chassis, km_current, fleet, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *", [plate, model, year != null ? Number(year) : null, chassis, km_current != null ? Number(km_current) : null, fleet, status]);
-  res.json(r.rows[0]);
+  try {
+    const {
+      plate = null, model = null, year = null, chassis = null, km_current = null, fleet = null, category = null, status = "Ativo",
+      vehicle_value = 0, residual_value = 0, useful_life_km = 1000000, avg_consumption = 2.5,
+      annual_maintenance = 0, annual_insurance = 0, annual_taxes = 0, annual_km = 120000
+    } = req.body || {};
+    const r = await pool.query(
+      `INSERT INTO caminhoes (plate, model, year, chassis, km_current, fleet, category, status, vehicle_value, residual_value, useful_life_km, avg_consumption, annual_maintenance, annual_insurance, annual_taxes, annual_km)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+      [plate, model, year != null ? Number(year) : null, chassis, km_current != null ? Number(km_current) : null, fleet, category, status,
+       Number(vehicle_value || 0), Number(residual_value || 0), Number(useful_life_km || 1000000), Number(avg_consumption || 2.5),
+       Number(annual_maintenance || 0), Number(annual_insurance || 0), Number(annual_taxes || 0), Number(annual_km || 120000)]
+    );
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.put("/api/caminhoes/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  const { plate = null, model = null, year = null, chassis = null, km_current = null, fleet = null, status = "Ativo" } = req.body || {};
-  const r = await pool.query("UPDATE caminhoes SET plate=$1, model=$2, year=$3, chassis=$4, km_current=$5, fleet=$6, status=$7 WHERE id=$8 RETURNING *", [plate, model, year != null ? Number(year) : null, chassis, km_current != null ? Number(km_current) : null, fleet, status, id]);
-  res.json(r.rows[0]);
+  try {
+    const id = Number(req.params.id);
+    const {
+      plate = null, model = null, year = null, chassis = null, km_current = null, fleet = null, category = null, status = "Ativo",
+      vehicle_value = 0, residual_value = 0, useful_life_km = 1000000, avg_consumption = 2.5,
+      annual_maintenance = 0, annual_insurance = 0, annual_taxes = 0, annual_km = 120000
+    } = req.body || {};
+    const r = await pool.query(
+      `UPDATE caminhoes SET plate=$1, model=$2, year=$3, chassis=$4, km_current=$5, fleet=$6, category=$7, status=$8,
+       vehicle_value=$9, residual_value=$10, useful_life_km=$11, avg_consumption=$12, annual_maintenance=$13, annual_insurance=$14, annual_taxes=$15, annual_km=$16
+       WHERE id=$17 RETURNING *`,
+      [plate, model, year != null ? Number(year) : null, chassis, km_current != null ? Number(km_current) : null, fleet, category, status,
+       Number(vehicle_value || 0), Number(residual_value || 0), Number(useful_life_km || 1000000), Number(avg_consumption || 2.5),
+       Number(annual_maintenance || 0), Number(annual_insurance || 0), Number(annual_taxes || 0), Number(annual_km || 120000), id]
+    );
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.delete("/api/caminhoes/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  await pool.query("DELETE FROM caminhoes WHERE id=$1", [id]);
-  res.json({ ok: true });
+  try {
+    const id = Number(req.params.id);
+    await pool.query("DELETE FROM caminhoes WHERE id=$1", [id]);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // Pranchas
 app.get("/api/pranchas", async (req, res) => {
-  const r = await pool.query("SELECT * FROM pranchas ORDER BY id DESC");
-  res.json(r.rows);
+  try {
+    const r = await pool.query("SELECT * FROM pranchas ORDER BY id DESC");
+    res.json(r.rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post("/api/pranchas", async (req, res) => {
-  const { asset_number = null, type = null, capacity = null, year = null, plate = null, chassis = null, status = "Ativo" } = req.body || {};
-  const r = await pool.query("INSERT INTO pranchas (asset_number, type, capacity, year, plate, chassis, status) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *", [asset_number, type, capacity != null ? Number(capacity) : null, year != null ? Number(year) : null, plate, chassis, status]);
-  res.json(r.rows[0]);
+  try {
+    const {
+      asset_number = null, type = null, capacity = null, year = null, plate = null, chassis = null,
+      fleet = null, conjunto = null, is_set = false, asset_number2 = null, plate2 = null, chassis2 = null, status = "Ativo"
+    } = req.body || {};
+    const r = await pool.query(
+      `INSERT INTO pranchas (asset_number, type, capacity, year, plate, chassis, fleet, conjunto, is_set, asset_number2, plate2, chassis2, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [asset_number, type, capacity != null ? Number(capacity) : null, year != null ? Number(year) : null, plate, chassis, fleet, conjunto, Boolean(is_set), asset_number2, plate2, chassis2, status]
+    );
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.put("/api/pranchas/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  const { asset_number = null, type = null, capacity = null, year = null, plate = null, chassis = null, status = "Ativo" } = req.body || {};
-  const r = await pool.query("UPDATE pranchas SET asset_number=$1, type=$2, capacity=$3, year=$4, plate=$5, chassis=$6, status=$7 WHERE id=$8 RETURNING *", [asset_number, type, capacity != null ? Number(capacity) : null, year != null ? Number(year) : null, plate, chassis, status, id]);
-  res.json(r.rows[0]);
+  try {
+    const id = Number(req.params.id);
+    const {
+      asset_number = null, type = null, capacity = null, year = null, plate = null, chassis = null,
+      fleet = null, conjunto = null, is_set = false, asset_number2 = null, plate2 = null, chassis2 = null, status = "Ativo"
+    } = req.body || {};
+    const r = await pool.query(
+      `UPDATE pranchas SET asset_number=$1, type=$2, capacity=$3, year=$4, plate=$5, chassis=$6, fleet=$7, conjunto=$8, is_set=$9, asset_number2=$10, plate2=$11, chassis2=$12, status=$13
+       WHERE id=$14 RETURNING *`,
+      [asset_number, type, capacity != null ? Number(capacity) : null, year != null ? Number(year) : null, plate, chassis, fleet, conjunto, Boolean(is_set), asset_number2, plate2, chassis2, status, id]
+    );
+    res.json(r.rows[0]);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.delete("/api/pranchas/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  await pool.query("DELETE FROM pranchas WHERE id=$1", [id]);
-  res.json({ ok: true });
+  try {
+    const id = Number(req.params.id);
+    await pool.query("DELETE FROM pranchas WHERE id=$1", [id]);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get("/api/viagens", async (req, res) => {
-  const { startDate, endDate, driverId, destination, status, truckId, pranchaId, plate } = req.query;
-  const r = await pool.query("SELECT * FROM viagens");
-  let rows = r.rows;
-  if (startDate) rows = rows.filter((t) => t.date >= startDate);
-  if (endDate) rows = rows.filter((t) => t.date <= endDate);
-  if (driverId) rows = rows.filter((t) => t.driver_id === Number(driverId));
-  if (destination) rows = rows.filter((t) => String(t.destination || "").toLowerCase().includes(String(destination).toLowerCase()));
-  if (status) rows = rows.filter((t) => t.status === status);
-  if (truckId) rows = rows.filter((t) => t.truck_id === Number(truckId));
-  if (pranchaId) rows = rows.filter((t) => t.prancha_id === Number(pranchaId));
-  if (plate) {
-    const trq = await pool.query("SELECT id, plate FROM caminhoes");
-    const trucks = trq.rows;
-    rows = rows.filter((t) => {
-      const tr = trucks.find((x) => x.id === t.truck_id);
-      return tr && String(tr.plate || "").toLowerCase().includes(String(plate).toLowerCase());
-    });
-  }
-  rows = rows.map((t) => ({
-    ...t,
-    km_rodado: computeKm(t.km_start, t.km_end),
-    horas: computeHours(t.date, t.start_time, t.end_time),
-    total_cost: Number(t.fuel_liters || 0) * Number(t.fuel_price || 0) + Number(t.other_costs || 0) + Number(t.maintenance_cost || 0) + Number(t.driver_daily || 0)
-  }));
-  res.json(rows);
+  try {
+    const { startDate, endDate, driverId, destination, status, truckId, pranchaId, plate, location, id } = req.query;
+    const r = await pool.query("SELECT * FROM viagens ORDER BY date DESC, id DESC");
+    let rows = r.rows;
+    if (id) rows = rows.filter((t) => String(t.id).includes(String(id)));
+    if (startDate) rows = rows.filter((t) => t.date >= startDate);
+    if (endDate) rows = rows.filter((t) => t.date <= endDate);
+    if (driverId) rows = rows.filter((t) => t.driver_id === Number(driverId));
+    if (destination) rows = rows.filter((t) => String(t.destination || "").toLowerCase().includes(String(destination).toLowerCase()));
+    if (status) rows = rows.filter((t) => t.status === status);
+    if (location) rows = rows.filter((t) => t.location === location);
+    if (truckId) rows = rows.filter((t) => t.truck_id === Number(truckId));
+    if (pranchaId) rows = rows.filter((t) => t.prancha_id === Number(pranchaId));
+    if (plate) {
+      const trq = await pool.query("SELECT id, plate FROM caminhoes");
+      const trucks = trq.rows;
+      rows = rows.filter((t) => {
+        const tr = trucks.find((x) => x.id === t.truck_id);
+        return tr && String(tr.plate || "").toLowerCase().includes(String(plate).toLowerCase());
+      });
+    }
+    rows = rows.map((t) => ({
+      ...t,
+      km_rodado: computeKm(t.km_start, t.km_end),
+      horas: computeHours(t.date, t.start_time, t.end_time, t.end_date),
+      total_cost: computeTotalCost(t)
+    }));
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.get("/api/viagens/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  const r = await pool.query("SELECT * FROM viagens WHERE id=$1", [id]);
-  const t = r.rows[0];
-  if (!t) return res.status(404).json({ error: "Not found" });
-  res.json({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time) });
+  try {
+    const id = Number(req.params.id);
+    const r = await pool.query("SELECT * FROM viagens WHERE id=$1", [id]);
+    const t = r.rows[0];
+    if (!t) return res.status(404).json({ error: "Not found" });
+    res.json({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: computeTotalCost(t) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.post("/api/viagens", async (req, res) => {
-  const d = req.body || {};
-  const status = computeStatus(d.end_time, d.km_end);
-  const r = await pool.query(
-    "INSERT INTO viagens (date, driver_id, truck_id, prancha_id, destination, service_type, description, start_time, end_time, km_start, km_end, fuel_liters, fuel_price, other_costs, maintenance_cost, driver_daily, requester, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *",
-    [d.date, Number(d.driver_id), d.truck_id != null ? Number(d.truck_id) : null, d.prancha_id != null ? Number(d.prancha_id) : null, d.destination || null, d.service_type || null, d.description || null, d.start_time || null, d.end_time || null, d.km_start != null ? Number(d.km_start) : null, d.km_end != null ? Number(d.km_end) : null, d.fuel_liters != null ? Number(d.fuel_liters) : 0, d.fuel_price != null ? Number(d.fuel_price) : 0, d.other_costs != null ? Number(d.other_costs) : 0, d.maintenance_cost != null ? Number(d.maintenance_cost) : 0, d.driver_daily != null ? Number(d.driver_daily) : 0, d.requester || null, status]
-  );
-  const t = r.rows[0];
-  if (t.truck_id != null && t.km_end != null) await pool.query("UPDATE caminhoes SET km_current=$1 WHERE id=$2", [Number(t.km_end), Number(t.truck_id)]);
-  res.json({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time) });
+  try {
+    const d = req.body || {};
+    const status = d.status || computeStatus(d.end_time, d.km_end);
+    const r = await pool.query(
+      `INSERT INTO viagens (
+        date, end_date, driver_id, truck_id, prancha_id, origin, destination, location, service_type, cargo_qty, trip_type,
+        description, start_time, end_time, km_start, km_end, fuel_liters, fuel_price, tolls, other_costs, maintenance_cost,
+        driver_daily, freight_value, planned_km, planned_duration, planned_fuel_liters, planned_toll_cost, planned_driver_cost,
+        planned_maintenance, planned_total_cost, requester, status
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
+      ) RETURNING *`,
+      [
+        d.date, d.end_date || d.date, Number(d.driver_id), d.truck_id != null ? Number(d.truck_id) : null, d.prancha_id != null ? Number(d.prancha_id) : null,
+        d.origin || null, d.destination || null, d.location || null, d.service_type || null, d.cargo_qty || null, d.trip_type || "one_way",
+        d.description || null, d.start_time || null, d.end_time || null,
+        d.km_start != null ? Number(d.km_start) : null, d.km_end != null ? Number(d.km_end) : null,
+        Number(d.fuel_liters || 0), Number(d.fuel_price || 0), Number(d.tolls || 0), Number(d.other_costs || 0), Number(d.maintenance_cost || 0),
+        Number(d.driver_daily || 0), Number(d.freight_value || 0), Number(d.planned_km || 0), d.planned_duration || null,
+        Number(d.planned_fuel_liters || 0), Number(d.planned_toll_cost || 0), Number(d.planned_driver_cost || 0),
+        Number(d.planned_maintenance || 0), Number(d.planned_total_cost || 0), d.requester || null, status
+      ]
+    );
+    const t = r.rows[0];
+    if (t.truck_id != null && t.km_end != null) await pool.query("UPDATE caminhoes SET km_current=$1 WHERE id=$2", [Number(t.km_end), Number(t.truck_id)]);
+    res.json({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: computeTotalCost(t) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.put("/api/viagens/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  const d = req.body || {};
-  const status = computeStatus(d.end_time, d.km_end);
-  const r = await pool.query(
-    "UPDATE viagens SET date=$1, driver_id=$2, truck_id=$3, prancha_id=$4, destination=$5, service_type=$6, description=$7, start_time=$8, end_time=$9, km_start=$10, km_end=$11, fuel_liters=$12, fuel_price=$13, other_costs=$14, maintenance_cost=$15, driver_daily=$16, requester=$17, status=$18 WHERE id=$19 RETURNING *",
-    [d.date, Number(d.driver_id), d.truck_id != null ? Number(d.truck_id) : null, d.prancha_id != null ? Number(d.prancha_id) : null, d.destination || null, d.service_type || null, d.description || null, d.start_time || null, d.end_time || null, d.km_start != null ? Number(d.km_start) : null, d.km_end != null ? Number(d.km_end) : null, d.fuel_liters != null ? Number(d.fuel_liters) : 0, d.fuel_price != null ? Number(d.fuel_price) : 0, d.other_costs != null ? Number(d.other_costs) : 0, d.maintenance_cost != null ? Number(d.maintenance_cost) : 0, d.driver_daily != null ? Number(d.driver_daily) : 0, d.requester || null, status, id]
-  );
-  const t = r.rows[0];
-  if (t.truck_id != null && t.km_end != null) await pool.query("UPDATE caminhoes SET km_current=$1 WHERE id=$2", [Number(t.km_end), Number(t.truck_id)]);
-  res.json({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time) });
+  try {
+    const id = Number(req.params.id);
+    const d = req.body || {};
+    const status = d.status || computeStatus(d.end_time, d.km_end);
+    const r = await pool.query(
+      `UPDATE viagens SET
+        date=$1, end_date=$2, driver_id=$3, truck_id=$4, prancha_id=$5, origin=$6, destination=$7, location=$8, service_type=$9, cargo_qty=$10, trip_type=$11,
+        description=$12, start_time=$13, end_time=$14, km_start=$15, km_end=$16, fuel_liters=$17, fuel_price=$18, tolls=$19, other_costs=$20, maintenance_cost=$21,
+        driver_daily=$22, freight_value=$23, planned_km=$24, planned_duration=$25, planned_fuel_liters=$26, planned_toll_cost=$27, planned_driver_cost=$28,
+        planned_maintenance=$29, planned_total_cost=$30, requester=$31, status=$32
+       WHERE id=$33 RETURNING *`,
+      [
+        d.date, d.end_date || d.date, Number(d.driver_id), d.truck_id != null ? Number(d.truck_id) : null, d.prancha_id != null ? Number(d.prancha_id) : null,
+        d.origin || null, d.destination || null, d.location || null, d.service_type || null, d.cargo_qty || null, d.trip_type || "one_way",
+        d.description || null, d.start_time || null, d.end_time || null,
+        d.km_start != null ? Number(d.km_start) : null, d.km_end != null ? Number(d.km_end) : null,
+        Number(d.fuel_liters || 0), Number(d.fuel_price || 0), Number(d.tolls || 0), Number(d.other_costs || 0), Number(d.maintenance_cost || 0),
+        Number(d.driver_daily || 0), Number(d.freight_value || 0), Number(d.planned_km || 0), d.planned_duration || null,
+        Number(d.planned_fuel_liters || 0), Number(d.planned_toll_cost || 0), Number(d.planned_driver_cost || 0),
+        Number(d.planned_maintenance || 0), Number(d.planned_total_cost || 0), d.requester || null, status, id
+      ]
+    );
+    const t = r.rows[0];
+    if (!t) return res.status(404).json({ error: "Not found" });
+    if (t.truck_id != null && t.km_end != null) await pool.query("UPDATE caminhoes SET km_current=$1 WHERE id=$2", [Number(t.km_end), Number(t.truck_id)]);
+    res.json({ ...t, km_rodado: computeKm(t.km_start, t.km_end), horas: computeHours(t.date, t.start_time, t.end_time, t.end_date), total_cost: computeTotalCost(t) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.delete("/api/viagens/:id", async (req, res) => {
-  const id = Number(req.params.id);
-  await pool.query("DELETE FROM viagens WHERE id=$1", [id]);
-  res.json({ ok: true });
+  try {
+    const id = Number(req.params.id);
+    await pool.query("DELETE FROM viagens WHERE id=$1", [id]);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get("/api/health", (req, res) => res.json({ ok: true }));

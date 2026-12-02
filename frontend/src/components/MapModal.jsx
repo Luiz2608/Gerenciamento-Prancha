@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import markerIcon from 'leaflet/dist/images/marker-icon.png';
-import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
-import markerShadow from 'leaflet/dist/images/marker-shadow.png';
+import { useEffect, useRef, useState } from "react";
+import { Map, Maximize2, Minimize2, X, Search, Crosshair, MapPin, CheckCircle2, Edit3 } from "lucide-react";
+import markerIcon from "leaflet/dist/images/marker-icon.png";
+import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
+import markerShadow from "leaflet/dist/images/marker-shadow.png";
 
 export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) {
   const mapRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const markerRef = useRef(null);
   const [query, setQuery] = useState("");
-  const [selectedLocation, setSelectedLocation] = useState(null); // { lat, lon, display_name }
+  const [selectedLocation, setSelectedLocation] = useState(null);
   const [loading, setLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showNicknameDialog, setShowNicknameDialog] = useState(false);
@@ -17,20 +18,19 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
   useEffect(() => {
     if (!isOpen) return;
 
-    // Init map if not exists
     if (!mapInstanceRef.current && mapRef.current) {
       const L = window.L;
       if (!L) return;
 
-      const map = L.map(mapRef.current).setView([-17.8136, -50.5969], 13); // Santa Helena de Goiás default
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+      const map = L.map(mapRef.current).setView([-17.8136, -50.5969], 13);
+      L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png", {
+        attribution:
+          '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
       }).addTo(map);
 
-      map.on('click', async (e) => {
+      map.on("click", async (e) => {
         const { lat, lng } = e.latlng;
         updateMarker(lat, lng);
-        // Set basic coords immediately so we have data even if geocode fails/is slow
         setSelectedLocation({ lat, lon: lng, display_name: null });
         reverseGeocode(lat, lng);
       });
@@ -38,18 +38,15 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
       mapInstanceRef.current = map;
     }
 
-    // Wait for map to be ready then resize
     setTimeout(() => {
       if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
     }, 100);
 
-    // If initial address provided, search it
     if (initialAddress && initialAddress.length > 3) {
       setQuery(initialAddress);
       searchLocation(initialAddress);
     }
 
-    // Cleanup function
     return () => {
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
@@ -59,7 +56,6 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
     };
   }, [isOpen]);
 
-  // Fix Leaflet icon issue
   useEffect(() => {
     const L = window.L;
     if (L) {
@@ -79,7 +75,7 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
       address.house_number,
       address.suburb || address.neighborhood,
       address.city || address.town || address.village || address.municipality,
-      address.state
+      address.state,
     ];
     return parts.filter(Boolean).join(", ");
   };
@@ -87,31 +83,22 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
   const updateMarker = (lat, lng) => {
     const L = window.L;
     if (!mapInstanceRef.current || !L) return;
-
-    // Ensure icon options are set if they were missing
     const defaultIcon = L.icon({
-        iconUrl: markerIcon,
-        iconRetinaUrl: markerIcon2x,
-        shadowUrl: markerShadow,
-        iconSize: [25, 41],
-        iconAnchor: [12, 41],
-        popupAnchor: [1, -34],
-        shadowSize: [41, 41]
+      iconUrl: markerIcon,
+      iconRetinaUrl: markerIcon2x,
+      shadowUrl: markerShadow,
+      iconSize: [25, 41],
+      iconAnchor: [12, 41],
+      popupAnchor: [1, -34],
+      shadowSize: [41, 41],
     });
-
-    if (markerRef.current) {
-      markerRef.current.remove();
-    }
-    
+    if (markerRef.current) markerRef.current.remove();
     markerRef.current = L.marker([lat, lng], { icon: defaultIcon, draggable: true }).addTo(mapInstanceRef.current);
-    
-    // Handle drag end
-    markerRef.current.on('dragend', function(event) {
+    markerRef.current.on("dragend", (event) => {
       const position = event.target.getLatLng();
       mapInstanceRef.current.panTo(position);
       reverseGeocode(position.lat, position.lng);
     });
-
     mapInstanceRef.current.panTo([lat, lng]);
   };
 
@@ -119,43 +106,29 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
     if (!q) return;
     setLoading(true);
     try {
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&q=${encodeURIComponent(q)}`);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&q=${encodeURIComponent(q)}`
+      );
       const data = await res.json();
       if (data && data.length > 0) {
         const first = data[0];
         const lat = parseFloat(first.lat);
         const lon = parseFloat(first.lon);
         updateMarker(lat, lon);
-        
         const shortName = formatAddress(first.address) || first.display_name;
         setSelectedLocation({ lat, lon, display_name: shortName, full: first });
-      } else {
-        // Fallback strategy: try to search for the city/region part if exact match fails
-        if (!isRetry && q.includes(',')) {
-            // Split by comma and try the last meaningful part (usually city - state)
-            const parts = q.split(',');
-            if (parts.length > 1) {
-                // Try the part after the first comma (e.g. "Unnamed Rd,, Itumbiara - GO" -> " Itumbiara - GO")
-                const fallbackQuery = parts.slice(1).join(',').trim();
-                if (fallbackQuery.length > 3) {
-                    console.log(`Retrying search with fallback: ${fallbackQuery}`);
-                    await searchLocation(fallbackQuery, true);
-                    return; // Exit here as the recursive call handles the rest
-                }
-            }
-        }
-
-        // Simple feedback for no results (only if retry also failed or wasn't attempted)
-        const input = document.querySelector('input[placeholder*="Digite o endereço"]');
-        if (input) {
-            input.classList.add('input-error');
-            setTimeout(() => input.classList.remove('input-error'), 2000);
+      } else if (!isRetry && q.includes(",")) {
+        const parts = q.split(",");
+        const fallbackQuery = parts.slice(1).join(",").trim();
+        if (fallbackQuery.length > 3) {
+          await searchLocation(fallbackQuery, true);
+          return;
         }
       }
     } catch (e) {
       console.error("Geocoding error", e);
     } finally {
-      if (!isRetry) setLoading(false); // Only unset loading if we're not diving into a retry
+      if (!isRetry) setLoading(false);
     }
   };
 
@@ -177,43 +150,31 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
 
   const finalizeSelection = (nameOverride) => {
     let finalName = nameOverride;
-    
-    // Fallback to generic name if empty
     if (!finalName || finalName.trim() === "") {
-        finalName = `Localização (${selectedLocation.lat.toFixed(5)}, ${selectedLocation.lon.toFixed(5)})`;
+      finalName = `Localização (${selectedLocation.lat.toFixed(5)}, ${selectedLocation.lon.toFixed(5)})`;
     }
-
-    onSelect({
-      address: finalName,
-      lat: selectedLocation.lat,
-      lon: selectedLocation.lon
-    });
+    onSelect({ address: finalName, lat: selectedLocation.lat, lon: selectedLocation.lon });
     setShowNicknameDialog(false);
     onClose();
   };
 
   const handleConfirm = () => {
-    if (selectedLocation) {
-      let finalName = selectedLocation.display_name;
-      
-      // Check if address is specific enough (has road, street, house number, etc.)
-      const addr = selectedLocation.full?.address || {};
-      const isSpecific = addr.road || addr.street || addr.house_number || addr.amenity || addr.building || addr.leisure || addr.tourism || addr.shop;
-      
-      // Also consider it generic if the name is just coordinates or "Unnamed" or null
-      const isGenericName = !finalName || (typeof finalName === 'string' && (finalName.includes("Unnamed") || finalName.match(/^Localização \(-?\d/)));
-
-      // If generic or not specific, prompt for nickname
-      if (!isSpecific || isGenericName) {
-         setNicknameValue((finalName && !finalName.match(/^Localização \(-?\d/)) ? finalName : "");
-         setShowNicknameDialog(true);
-         return;
-      }
-
-      finalizeSelection(finalName);
-    } else {
+    if (!selectedLocation) {
       onClose();
+      return;
     }
+    const finalName = selectedLocation.display_name;
+    const addr = selectedLocation.full?.address || {};
+    const isSpecific =
+      addr.road || addr.street || addr.house_number || addr.amenity || addr.building || addr.leisure || addr.tourism || addr.shop;
+    const isGenericName =
+      !finalName || (typeof finalName === "string" && (finalName.includes("Unnamed") || finalName.match(/^Localização \(-?\d/)));
+    if (!isSpecific || isGenericName) {
+      setNicknameValue(finalName && !finalName.match(/^Localização \(-?\d/) ? finalName : "");
+      setShowNicknameDialog(true);
+      return;
+    }
+    finalizeSelection(finalName);
   };
 
   const handleLocateMe = () => {
@@ -226,158 +187,157 @@ export default function MapModal({ isOpen, onClose, onSelect, initialAddress }) 
         reverseGeocode(latitude, longitude);
         setLoading(false);
       },
-      (err) => {
-        console.error(err);
-        setLoading(false);
-      }
+      () => setLoading(false)
     );
   };
 
   if (!isOpen) return null;
 
   return (
-    <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade ${isFullscreen ? 'p-0' : 'p-4'}`}>
-      <div className={`bg-white dark:bg-slate-800 shadow-2xl flex flex-col border border-slate-200 dark:border-slate-700 overflow-hidden transition-all duration-300 ${
-        isFullscreen 
-          ? "w-screen h-screen rounded-none" 
-          : "w-full max-w-7xl h-[90vh] rounded-xl"
-      }`}>
-        
+    <div
+      className={`fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 backdrop-blur-sm animate-fade ${
+        isFullscreen ? "p-0" : "p-4"
+      }`}
+    >
+      <div
+        className={`bg-white dark:bg-slate-900 shadow-2xl flex flex-col border border-slate-200 dark:border-slate-800 overflow-hidden transition-all duration-200 relative ${
+          isFullscreen ? "w-screen h-screen rounded-none" : "w-full max-w-6xl h-[88vh] rounded-2xl"
+        }`}
+      >
         {/* Header */}
-        <div className="p-4 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-white dark:bg-slate-800">
-          <div>
-             <h3 className="font-bold text-xl text-slate-800 dark:text-white flex items-center gap-2">
-               <span className="material-icons text-primary">map</span> Selecionar Localização
-             </h3>
-             <p className="text-xs text-slate-500 dark:text-slate-400">Busque um endereço ou clique no mapa</p>
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+              <Map className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-display font-bold text-base text-slate-900 dark:text-white">
+                Selecionar Localização
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Busque um endereço ou clique diretamente no mapa
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button 
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
               onClick={() => {
                 setIsFullscreen(!isFullscreen);
-                setTimeout(() => {
-                  if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
-                }, 300);
-              }} 
-              className="btn btn-ghost btn-sm btn-circle text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700"
+                setTimeout(() => mapInstanceRef.current?.invalidateSize(), 250);
+              }}
+              className="btn-icon text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               title={isFullscreen ? "Sair da Tela Cheia" : "Tela Cheia"}
             >
-              <span className="material-icons">{isFullscreen ? 'fullscreen_exit' : 'fullscreen'}</span>
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
-            <button onClick={onClose} className="btn btn-ghost btn-sm btn-circle text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700">
-              <span className="material-icons">close</span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-icon text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
-        
+
         {/* Search Bar */}
-        <div className="p-4 bg-slate-50 dark:bg-slate-900/50 flex gap-2 border-b border-slate-100 dark:border-slate-700">
+        <div className="p-4 bg-slate-50 dark:bg-slate-800/40 flex gap-2 border-b border-slate-100 dark:border-slate-800">
           <div className="flex-1 relative">
-            <input 
-              className="input input-bordered w-full pl-10 bg-white dark:bg-slate-800 dark:border-slate-600 dark:text-white focus:ring-2 focus:ring-primary focus:border-primary transition-all" 
-              placeholder="Digite o endereço (Rua, Cidade, Estado...)" 
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              className="input !pl-10"
+              placeholder="Digite o endereço (Rua, Cidade, Estado...)"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && searchLocation(query)}
+              onKeyDown={(e) => e.key === "Enter" && searchLocation(query)}
             />
-            <span className="material-icons absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">search</span>
           </div>
-          <button 
-            className="btn btn-primary px-6" 
-            onClick={() => searchLocation(query)} 
-            disabled={loading}
-          >
-            {loading ? <span className="loading loading-spinner loading-xs"></span> : "Buscar"}
+          <button type="button" className="btn btn-primary" onClick={() => searchLocation(query)} disabled={loading}>
+            {loading ? "Buscando..." : "Buscar"}
           </button>
-          <button 
-            className="btn btn-square btn-outline btn-secondary" 
+          <button
+            type="button"
+            className="btn btn-secondary px-3"
             onClick={handleLocateMe}
             title="Minha Localização"
           >
-            <span className="material-icons">my_location</span>
+            <Crosshair className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Map Area */}
-        <div className="flex-1 relative bg-slate-100 dark:bg-slate-900">
+        {/* Map */}
+        <div className="flex-1 relative bg-slate-100 dark:bg-slate-950">
           <div ref={mapRef} className="absolute inset-0 z-0" />
-          
-          {/* Floating info if needed, currently empty */}
           {loading && (
-             <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-white dark:bg-slate-800 px-4 py-2 rounded-full shadow-lg z-[400] flex items-center gap-2 text-sm font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-               <span className="loading loading-spinner loading-xs text-primary"></span>
-               Carregando mapa...
-             </div>
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-white dark:bg-slate-900 px-4 py-2 rounded-full shadow-lg z-[400] flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+              <span className="w-3.5 h-3.5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+              Buscando localização...
+            </div>
           )}
         </div>
 
-        {/* Footer / Selection Info */}
-        <div className="p-4 border-t border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 flex flex-col md:flex-row justify-between items-center gap-4">
+        {/* Footer */}
+        <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-3">
           <div className="flex-1 w-full">
-            <div className="text-xs text-slate-500 dark:text-slate-400 uppercase font-bold tracking-wider mb-1">Endereço Selecionado</div>
-            <div className={`text-sm p-3 rounded-lg border ${selectedLocation ? 'bg-blue-50 border-blue-100 text-blue-800 dark:bg-blue-900/20 dark:border-blue-800 dark:text-blue-200' : 'bg-slate-50 border-slate-100 text-slate-500 dark:bg-slate-800 dark:border-slate-700'}`}>
-              {selectedLocation ? (
-                <div className="flex items-start gap-2">
-                  <span className="material-icons text-blue-500 text-sm mt-0.5">place</span>
-                  <span className="font-medium">{selectedLocation.display_name}</span>
-                </div>
-              ) : (
-                <span className="italic">Nenhum local selecionado. Clique no mapa ou busque acima.</span>
-              )}
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+              Endereço Selecionado
+            </div>
+            <div className="text-xs sm:text-sm p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-blue-600 shrink-0" />
+              <span className="truncate font-medium">
+                {selectedLocation?.display_name || "Nenhum local selecionado. Clique no mapa ou busque acima."}
+              </span>
             </div>
           </div>
-          
-          <div className="flex gap-3 w-full md:w-auto mt-2 md:mt-0">
-            <button className="btn btn-ghost text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 flex-1 md:flex-none" onClick={onClose}>
+          <div className="flex gap-2 w-full sm:w-auto shrink-0">
+            <button type="button" className="btn btn-secondary flex-1 sm:flex-none" onClick={onClose}>
               Cancelar
             </button>
-            <button 
-              className="btn btn-success text-white px-8 flex-1 md:flex-none shadow-lg hover:shadow-green-500/30 transition-all transform active:scale-95" 
+            <button
+              type="button"
+              className="btn btn-success flex-1 sm:flex-none px-6"
               onClick={handleConfirm}
               disabled={!selectedLocation}
             >
-              <span className="material-icons">check_circle</span> Confirmar
+              <CheckCircle2 className="w-4 h-4" /> Confirmar
             </button>
           </div>
         </div>
 
-        {/* Nickname Dialog Overlay */}
+        {/* Nickname Dialog */}
         {showNicknameDialog && (
-           <div className="absolute inset-0 z-[1000] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade">
-               <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-2xl max-w-md w-full border border-slate-200 dark:border-slate-700 animate-scale-up transform transition-all">
-                   <h4 className="text-lg font-bold mb-2 text-slate-800 dark:text-white flex items-center gap-2">
-                     <span className="material-icons text-primary">edit_location</span>
-                     Nomear Localização
-                   </h4>
-                   <p className="text-sm text-slate-500 dark:text-slate-400 mb-4 leading-relaxed">
-                     Este local não possui um endereço específico. Dê um nome para facilitar a identificação (ex: "Fazenda Santa Maria", "Entrada B"):
-                   </p>
-                   
-                   <input 
-                      autoFocus
-                      className="input input-bordered w-full mb-6 bg-slate-50 dark:bg-slate-900 dark:text-white dark:border-slate-600 focus:ring-2 focus:ring-primary" 
-                      value={nicknameValue} 
-                      onChange={e => setNicknameValue(e.target.value)}
-                      onKeyDown={e => e.key === 'Enter' && finalizeSelection(nicknameValue)}
-                      placeholder="Digite um nome..."
-                   />
-                   
-                   <div className="flex justify-end gap-2">
-                       <button 
-                         className="btn btn-ghost text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700" 
-                         onClick={() => finalizeSelection(null)}
-                       >
-                         Usar Coordenadas
-                       </button>
-                       <button 
-                         className="btn btn-primary px-6 shadow-lg hover:shadow-primary/30" 
-                         onClick={() => finalizeSelection(nicknameValue)}
-                       >
-                         Salvar Nome
-                       </button>
-                   </div>
-               </div>
-           </div>
+          <div className="absolute inset-0 z-[1000] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl shadow-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 space-y-4 animate-scale">
+              <div className="flex items-center gap-2 font-display font-bold text-base text-slate-900 dark:text-white">
+                <Edit3 className="w-4 h-4 text-blue-600" />
+                Nomear Localização
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Este ponto não possui endereço específico. Dê um nome para facilitar a identificação (ex: Fazenda Santa Maria):
+              </p>
+              <input
+                autoFocus
+                className="input"
+                value={nicknameValue}
+                onChange={(e) => setNicknameValue(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && finalizeSelection(nicknameValue)}
+                placeholder="Digite um nome..."
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => finalizeSelection(null)}>
+                  Usar Coordenadas
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => finalizeSelection(nicknameValue)}
+                >
+                  Salvar Nome
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

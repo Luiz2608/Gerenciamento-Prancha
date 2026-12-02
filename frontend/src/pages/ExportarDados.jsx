@@ -1,57 +1,71 @@
 import { useEffect, useMemo, useState } from "react";
+import { Share2, Copy, Check, Truck, Container, User, X } from "lucide-react";
 import { getCaminhoes, getPranchas, getMotoristas } from "../services/storageService.js";
+import { useToast } from "../components/ToastProvider.jsx";
+import PageHeader from "../components/ui/PageHeader.jsx";
+import FormField from "../components/ui/FormField.jsx";
+import StatusBadge from "../components/ui/StatusBadge.jsx";
 
 export default function ExportarDados() {
+  const toast = useToast();
   const [trucks, setTrucks] = useState([]);
   const [pranchas, setPranchas] = useState([]);
   const [drivers, setDrivers] = useState([]);
+  const [copied, setCopied] = useState(false);
+
   const [sel, setSel] = useState(() => {
-    const saved = localStorage.getItem("export_sel_draft");
-    return saved ? JSON.parse(saved) : { truckId: "", pranchaId: "", driverId: "" };
+    try {
+      const saved = localStorage.getItem("export_sel_draft");
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return { truckId: "", pranchaId: "", driverId: "" };
   });
-  const [copyMsg, setCopyMsg] = useState("");
 
   useEffect(() => {
     localStorage.setItem("export_sel_draft", JSON.stringify(sel));
   }, [sel]);
 
   useEffect(() => {
-    getCaminhoes().then(setTrucks);
-    getPranchas().then(setPranchas);
-    getMotoristas().then(setDrivers);
+    getCaminhoes().then((r) => setTrucks(Array.isArray(r) ? r : []));
+    getPranchas().then((r) => setPranchas(Array.isArray(r) ? r : []));
+    getMotoristas().then((r) => setDrivers(Array.isArray(r) ? r : []));
   }, []);
 
-  // Não listar viagens nesta aba; apenas informações de cadastro
-
   const truckInfo = useMemo(() => trucks.find((t) => String(t.id) === String(sel.truckId)) || null, [trucks, sel.truckId]);
-  const pranchaInfo = useMemo(() => pranchas.find((p) => String(p.id) === String(sel.pranchaId) || String(p.asset_number) === String(sel.pranchaId)) || null, [pranchas, sel.pranchaId]);
+  const pranchaInfo = useMemo(
+    () => pranchas.find((p) => String(p.id) === String(sel.pranchaId)) || null,
+    [pranchas, sel.pranchaId]
+  );
   const driverInfo = useMemo(() => drivers.find((d) => String(d.id) === String(sel.driverId)) || null, [drivers, sel.driverId]);
 
   const formatted = useMemo(() => {
     const parts = [];
     if (truckInfo) {
       parts.push(
-        `Caminhão: Frota ${truckInfo.fleet || "-"}, Placa ${truckInfo.plate || "-"}, Modelo ${truckInfo.model || "-"}, Ano ${truckInfo.year ?? "-"}, Status ${truckInfo.status || "-"}, KM atual ${truckInfo.km_current ?? "-"}`
+        `Caminhão: Frota ${truckInfo.fleet || "-"}, Placa ${truckInfo.plate || "-"}, Modelo ${truckInfo.model || "-"}, Categoria ${truckInfo.category || "-"}, Ano ${truckInfo.year ?? "-"}, Chassi ${truckInfo.chassis || "-"}, Status ${truckInfo.status || "-"}, KM atual ${truckInfo.km_current ?? "-"}`
       );
     }
     if (pranchaInfo) {
       parts.push(
-        `Prancha: Frota ${pranchaInfo.asset_number || "-"}, Tipo ${pranchaInfo.type || "-"}, Capacidade ${pranchaInfo.capacity ?? "-"}, Ano ${pranchaInfo.year ?? "-"}, Placa ${pranchaInfo.plate || "-"}, Chassi ${pranchaInfo.chassis || "-"}, Status ${pranchaInfo.status || "-"}`
+        `Prancha: Frota ${pranchaInfo.asset_number || "-"}, Tipo ${pranchaInfo.type || "-"}, Capacidade ${pranchaInfo.capacity ?? "-"} kg, Ano ${pranchaInfo.year ?? "-"}, Placa ${pranchaInfo.plate || "-"}, Chassi ${pranchaInfo.chassis || "-"}, Status ${pranchaInfo.status || "-"}`
       );
     }
     if (driverInfo) {
       parts.push(
-        `Motorista: Nome ${driverInfo.name || "-"}, CPF ${driverInfo.cpf || "-"}, CNH ${driverInfo.cnh_category || "-"}, Status ${driverInfo.status || "-"}`
+        `Motorista: Nome ${driverInfo.name || "-"}, CPF ${driverInfo.cpf || "-"}, CNH ${driverInfo.cnh_number || "-"}${driverInfo.cnh_category ? ` (Cat. ${driverInfo.cnh_category})` : ""}, Status ${driverInfo.status || "-"}`
       );
     }
     return parts.join("\n");
   }, [truckInfo, pranchaInfo, driverInfo]);
+
   const copy = async () => {
     const text = formatted.trim();
-    if (!text) { setCopyMsg("Nada para copiar"); setTimeout(() => setCopyMsg(""), 2000); return; }
+    if (!text) {
+      toast?.show("Selecione ao menos um item para copiar.", "warning");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
-      setCopyMsg("Copiado");
     } catch {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -59,75 +73,152 @@ export default function ExportarDados() {
       ta.select();
       document.execCommand("copy");
       document.body.removeChild(ta);
-      setCopyMsg("Copiado");
     }
-    setTimeout(() => setCopyMsg(""), 2000);
+    setCopied(true);
+    toast?.show("Resumo copiado para a área de transferência.", "success");
+    setTimeout(() => setCopied(false), 2000);
   };
 
-  const InfoCard = ({ title, children }) => (
-    <div className="card p-6">
-      <div className="font-semibold mb-3 text-secondary">{title}</div>
-      <div className="space-y-1 text-sm">{children}</div>
-    </div>
-  );
-  // Sem tabela de viagens; foco em dados cadastrais
+  const hasSelection = Boolean(sel.truckId || sel.pranchaId || sel.driverId);
 
   return (
-    <div className="space-y-8 overflow-x-auto overflow-y-auto min-h-screen page" style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain', overscrollBehaviorY: 'contain', touchAction: 'pan-y' }}>
-      <div className="card p-6 animate-fade">
-        <div className="font-semibold mb-4 text-secondary text-xl">Exportar Dados</div>
+    <div className="space-y-6 pb-12">
+      <PageHeader
+        title="Exportar Dados Cadastrais"
+        subtitle="Monte e copie rapidamente fichas formatadas de caminhão, reboque e motorista para liberação e portarias"
+        icon={Share2}
+      />
+
+      <div className="card p-6 space-y-5">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <select className="select" value={sel.truckId} onChange={(e) => setSel({ ...sel, truckId: e.target.value })}>
-            <option value="" disabled>Selecione Caminhão</option>
-            {trucks.map((t) => <option key={t.id} value={t.id}>{t.fleet || t.plate || t.model || t.id}</option>)}
-          </select>
-          <select className="select" value={sel.pranchaId} onChange={(e) => setSel({ ...sel, pranchaId: e.target.value })}>
-            <option value="" disabled>Selecione Prancha</option>
-            {pranchas.map((p) => <option key={p.id} value={p.id}>{p.asset_number || p.identifier || p.model || p.id}</option>)}
-          </select>
-          <select className="select" value={sel.driverId} onChange={(e) => setSel({ ...sel, driverId: e.target.value })}>
-            <option value="" disabled>Selecione Motorista</option>
-            {drivers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-          </select>
+          <FormField label="Caminhão">
+            <select
+              className="select"
+              value={sel.truckId}
+              onChange={(e) => setSel({ ...sel, truckId: e.target.value })}
+            >
+              <option value="">Nenhum selecionado</option>
+              {trucks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.fleet ? `${t.fleet} — ` : ""}
+                  {t.plate || t.model || `#${t.id}`}
+                </option>
+              ))}
+            </select>
+          </FormField>
+
+          <FormField label="Prancha / Reboque">
+            <select
+              className="select"
+              value={sel.pranchaId}
+              onChange={(e) => setSel({ ...sel, pranchaId: e.target.value })}
+            >
+              <option value="">Nenhum selecionado</option>
+              {pranchas.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.asset_number || p.plate || `#${p.id}`}
+                  {p.type ? ` (${p.type})` : ""}
+                </option>
+              ))}
+            </select>
+          </FormField>
+
+          <FormField label="Motorista">
+            <select
+              className="select"
+              value={sel.driverId}
+              onChange={(e) => setSel({ ...sel, driverId: e.target.value })}
+            >
+              <option value="">Nenhum selecionado</option>
+              {drivers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </FormField>
         </div>
-        <div className="mt-4 flex items-center gap-3">
-          <button className="btn btn-primary" onClick={copy}>Copiar dados formatados</button>
-          {copyMsg && <div className="text-sm">{copyMsg}</div>}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="btn btn-primary" onClick={copy} disabled={!hasSelection}>
+            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            {copied ? "Copiado!" : "Copiar dados formatados"}
+          </button>
+          {hasSelection && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setSel({ truckId: "", pranchaId: "", driverId: "" })}
+            >
+              <X className="w-4 h-4" /> Limpar seleção
+            </button>
+          )}
         </div>
+
+        {formatted && (
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+            {formatted}
+          </div>
+        )}
       </div>
 
-      {truckInfo && (
-        <InfoCard title="Caminhão Selecionado">
-          <div>Frota: {truckInfo.fleet || '-'}</div>
-          <div>Placa: {truckInfo.plate || '-'}</div>
-          <div>Modelo: {truckInfo.model || '-'}</div>
-          <div>Ano: {truckInfo.year || '-'}</div>
-          <div>Status: {truckInfo.status || '-'}</div>
-          <div>KM atual: {truckInfo.km_current ?? '-'}</div>
-        </InfoCard>
-      )}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {truckInfo && (
+          <div className="card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-display font-bold text-slate-900 dark:text-white">
+                <Truck className="w-4 h-4 text-blue-600" /> Caminhão
+              </div>
+              <StatusBadge status={truckInfo.status} />
+            </div>
+            <div className="text-sm space-y-1.5 text-slate-600 dark:text-slate-300">
+              <div className="flex justify-between"><span>Frota:</span><strong className="text-slate-900 dark:text-white">{truckInfo.fleet || "-"}</strong></div>
+              <div className="flex justify-between"><span>Placa:</span><strong className="font-mono text-slate-900 dark:text-white">{truckInfo.plate || "-"}</strong></div>
+              <div className="flex justify-between"><span>Modelo:</span><strong>{truckInfo.model || "-"}</strong></div>
+              <div className="flex justify-between"><span>Categoria:</span><strong>{truckInfo.category || "-"}</strong></div>
+              <div className="flex justify-between"><span>Ano:</span><strong>{truckInfo.year || "-"}</strong></div>
+              <div className="flex justify-between"><span>Chassi:</span><strong className="font-mono text-xs">{truckInfo.chassis || "-"}</strong></div>
+              <div className="flex justify-between"><span>KM Atual:</span><strong>{truckInfo.km_current ?? "-"}</strong></div>
+            </div>
+          </div>
+        )}
 
-      {pranchaInfo && (
-        <InfoCard title="Prancha Selecionada">
-          <div>Frota: {pranchaInfo.asset_number || '-'}</div>
-          <div>Identificador: {pranchaInfo.identifier || '-'}</div>
-          <div>Tipo: {pranchaInfo.type || '-'}</div>
-          <div>Capacidade: {pranchaInfo.capacity || '-'}</div>
-          <div>Ano: {pranchaInfo.year || '-'}</div>
-          <div>Placa: {pranchaInfo.plate || '-'}</div>
-          <div>Chassi: {pranchaInfo.chassis || '-'}</div>
-          <div>Status: {pranchaInfo.status || '-'}</div>
-        </InfoCard>
-      )}
+        {pranchaInfo && (
+          <div className="card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-display font-bold text-slate-900 dark:text-white">
+                <Container className="w-4 h-4 text-blue-600" /> Reboque / Prancha
+              </div>
+              <StatusBadge status={pranchaInfo.status} />
+            </div>
+            <div className="text-sm space-y-1.5 text-slate-600 dark:text-slate-300">
+              <div className="flex justify-between"><span>Frota:</span><strong className="text-slate-900 dark:text-white">{pranchaInfo.asset_number || "-"}</strong></div>
+              <div className="flex justify-between"><span>Tipo:</span><strong>{pranchaInfo.type || "-"}</strong></div>
+              <div className="flex justify-between"><span>Capacidade:</span><strong>{pranchaInfo.capacity ? `${pranchaInfo.capacity} kg` : "-"}</strong></div>
+              <div className="flex justify-between"><span>Ano:</span><strong>{pranchaInfo.year || "-"}</strong></div>
+              <div className="flex justify-between"><span>Placa:</span><strong className="font-mono">{pranchaInfo.plate || "-"}</strong></div>
+              <div className="flex justify-between"><span>Chassi:</span><strong className="font-mono text-xs">{pranchaInfo.chassis || "-"}</strong></div>
+            </div>
+          </div>
+        )}
 
-      {driverInfo && (
-        <InfoCard title="Motorista Selecionado">
-          <div>Nome: {driverInfo.name || '-'}</div>
-          <div>CPF: {driverInfo.cpf || '-'}</div>
-          <div>CNH: {driverInfo.cnh_category || '-'}</div>
-          <div>Status: {driverInfo.status || '-'}</div>
-        </InfoCard>
-      )}
+        {driverInfo && (
+          <div className="card p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-display font-bold text-slate-900 dark:text-white">
+                <User className="w-4 h-4 text-blue-600" /> Motorista
+              </div>
+              <StatusBadge status={driverInfo.status} />
+            </div>
+            <div className="text-sm space-y-1.5 text-slate-600 dark:text-slate-300">
+              <div className="flex justify-between"><span>Nome:</span><strong className="text-slate-900 dark:text-white">{driverInfo.name || "-"}</strong></div>
+              <div className="flex justify-between"><span>CPF:</span><strong>{driverInfo.cpf || "-"}</strong></div>
+              <div className="flex justify-between"><span>CNH:</span><strong>{driverInfo.cnh_number || "-"}</strong></div>
+              <div className="flex justify-between"><span>Categoria:</span><strong>{driverInfo.cnh_category || "-"}</strong></div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

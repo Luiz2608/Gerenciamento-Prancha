@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
 import { ToastProvider } from "./components/ToastProvider.jsx";
+import { ThemeProvider } from "./contexts/ThemeContext.jsx";
 import "leaflet/dist/leaflet.css";
 import "./index.css";
 
@@ -13,7 +14,9 @@ setVh();
 window.addEventListener("resize", setVh);
 
 createRoot(document.getElementById("root")).render(
-  <ToastProvider>
-    <App />
-  </ToastProvider>
+  <ThemeProvider>
+    <ToastProvider>
+      <App />
+    </ToastProvider>
+  </ThemeProvider>
 );
